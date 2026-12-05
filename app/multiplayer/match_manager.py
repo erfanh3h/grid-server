@@ -6,6 +6,8 @@ from typing import Any
 from uuid import uuid4
 
 from app.domain import (
+    MAX_ROUNDS,
+    WINS_TO_WIN_MATCH,
     HexBoard,
     MatchMode,
     MatchStatus,
@@ -526,6 +528,7 @@ class MatchManager:
             "outcome": result.outcome,
             "reason": result.reason,
             "total_ticks": result.total_ticks,
+            "surviving_counts": result.surviving_counts,
             "scores": result.objective_scores,
             "objectives_controlled": result.objectives_controlled,
             "normalized_hp": result.normalized_hp,
@@ -541,7 +544,11 @@ class MatchManager:
     async def _maybe_finish_match(self, inst: MatchInstance, reason: str) -> None:
         wins_a = inst.match.state.players[PlayerSide.A].round_wins
         wins_b = inst.match.state.players[PlayerSide.B].round_wins
-        if wins_a >= 2 or wins_b >= 2 or inst.match.current_round.round_number >= 3:
+        if (
+            wins_a >= WINS_TO_WIN_MATCH
+            or wins_b >= WINS_TO_WIN_MATCH
+            or inst.match.current_round.round_number >= MAX_ROUNDS
+        ):
             inst.state_manager.transition_to(MatchLifecycleState.FINISHED)
             inst.match.state.status = MatchStatus.COMPLETED
             if wins_a > wins_b:

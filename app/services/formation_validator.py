@@ -18,7 +18,8 @@ from app.domain import (
     UnitType,
 )
 
-MAX_DEPLOYMENTS_PER_ROUND: int = 4
+MAX_DEPLOYMENTS_PER_ROUND: int = 3
+MAX_BOARD_UNITS: int = 5
 DRAFT_OFFER_SIZE: int = 3
 MAX_REROLLS_PER_ROUND: int = 1
 
@@ -102,6 +103,7 @@ class PlanningSessionState:
     merge_counter: dict[PlayerSide, int] = field(
         default_factory=lambda: {PlayerSide.A: 0, PlayerSide.B: 0}
     )
+    player_decks: dict[PlayerSide, tuple[UnitType, ...]] = field(default_factory=dict)
     events: list[PlanningEvent] = field(default_factory=list)
     next_event_seq: int = 1
     round_resolution_reason: str | None = None
@@ -133,6 +135,10 @@ class PlanningSessionState:
             },
             "reroll_counts": {side.value: count for side, count in self.reroll_counts.items()},
             "merge_counter": {side.value: count for side, count in self.merge_counter.items()},
+            "player_decks": {
+                side.value: [ut.value for ut in deck]
+                for side, deck in self.player_decks.items()
+            },
             "events": [e.to_dict() for e in self.events],
             "next_event_seq": self.next_event_seq,
             "round_resolution_reason": self.round_resolution_reason,
@@ -159,6 +165,11 @@ class PlanningSessionState:
                 PlayerSide.A: int(merges_raw.get("A", 0)),
                 PlayerSide.B: int(merges_raw.get("B", 0)),
             },
+            player_decks={
+                PlayerSide(side_k): tuple(UnitType(u) for u in deck_v)
+                for side_k, deck_v in data.get("player_decks", {}).items()
+                if deck_v
+            },
             events=[PlanningEvent.from_dict(e) for e in data.get("events", [])],
             next_event_seq=int(data.get("next_event_seq", 1)),
             round_resolution_reason=data.get("round_resolution_reason"),
@@ -173,7 +184,7 @@ def round_half_up(numerator: int, denominator: int) -> int:
 
 
 class FormationValidator:
-    """Centralized validation rules for drafting, deployment, repositioning, and merging."""
+    """Centralized validation rules for drafting, deployment, repositioning, and stack-merging."""
 
     @staticmethod
     def require_planning_and_unlocked(match: Match, player_id: str):
@@ -198,24 +209,59 @@ class FormationValidator:
 
     @staticmethod
     def validate_deployment_target(
-        match: Match, player_side: PlayerSide, coord: HexCoordinate
-    ) -> None:
-        """Validate coordinate validity, player deployment zone, and cell availability."""
+        match: Match,
+        player_side: PlayerSide,
+        coord: HexCoordinate,
+        *,
+        allow_stack_unit_type: UnitType | None = None,
+    ) -> Unit | None:
+        """Validate deployment cell, squad cap, or drop-to-stack eligibility.
+
+        Returns existing Unit if this placement is a valid stack-upgrade, or None for empty cell.
+        """
         if not HexGridUtility.is_valid(coord):
             raise PlanningValidationError(
                 "INVALID_COORDINATE",
-                f"Coordinate ({coord.q}, {coord.r}) is outside the 37-cell board.",
+                f"Coordinate ({coord.q}, {coord.r}) is outside the 9x9 hex board.",
             )
         if not HexGridUtility.is_in_deployment_zone(coord, player_side):
             raise PlanningValidationError(
                 "OUTSIDE_DEPLOYMENT_ZONE",
-                f"Hex ({coord.q}, {coord.r}) is outside Player {player_side.value} zone.",
+                f"Hex ({coord.q}, {coord.r}) is outside Player {player_side.value} sectors.",
             )
-        if match.current_round.board.is_occupied(coord):
+
+        board = match.current_round.board
+        occupant = (
+            board.get_unit_at_for_side(coord, player_side)
+            if HexGridUtility.is_common_zone(coord)
+            else board.get_unit_at(coord)
+        )
+        if occupant is not None:
+            if (
+                allow_stack_unit_type is not None
+                and occupant.owner_side == player_side
+                and occupant.unit_type == allow_stack_unit_type
+            ):
+                if int(occupant.tier) >= int(UnitTier.TIER_3):
+                    raise PlanningValidationError(
+                        "MAX_TIER_REACHED",
+                        f"Unit '{occupant.unit_id}' is already at maximum rank (Tier 3).",
+                    )
+                return occupant
             raise PlanningValidationError(
                 "CELL_OCCUPIED",
                 f"Hex ({coord.q}, {coord.r}) is already occupied.",
             )
+
+        if len(board.units_for_side(player_side)) >= MAX_BOARD_UNITS:
+            raise PlanningValidationError(
+                "MAX_BOARD_UNITS_REACHED",
+                (
+                    f"Board squad is full ({MAX_BOARD_UNITS}/{MAX_BOARD_UNITS}); "
+                    "drop on a matching unit to rank up."
+                ),
+            )
+        return None
 
     @staticmethod
     def validate_unit_ownership(match: Match, player_id: str, unit_id: str) -> Unit:
@@ -239,13 +285,17 @@ class FormationValidator:
         specialization: UnitSpecialization,
         survivor_cell: HexCoordinate,
     ) -> tuple[Unit, Unit]:
-        """Validate all rules for merging two adjacent Tier-1 units into Tier-2."""
+        """Validate rules for stack-merging two identical same-tier units (Tier 1->2 or 2->3)."""
         if unit_a_id == unit_b_id:
             raise PlanningValidationError("SAME_UNIT", "Cannot merge a unit with itself.")
-        if specialization not in (UnitSpecialization.OFFENSIVE, UnitSpecialization.DEFENSIVE):
+        if specialization not in (
+            UnitSpecialization.NONE,
+            UnitSpecialization.OFFENSIVE,
+            UnitSpecialization.DEFENSIVE,
+        ):
             raise PlanningValidationError(
                 "INVALID_SPECIALIZATION",
-                "Merge specialization must be OFFENSIVE or DEFENSIVE.",
+                "Invalid merge specialization.",
             )
 
         unit_a = FormationValidator.validate_unit_ownership(match, player_id, unit_a_id)
@@ -256,18 +306,18 @@ class FormationValidator:
                 "UNIT_TYPE_MISMATCH",
                 "Merged units must have the same unit type.",
             )
-        if unit_a.tier != UnitTier.TIER_1 or unit_b.tier != UnitTier.TIER_1:
+        if unit_a.tier != unit_b.tier:
+            raise PlanningValidationError(
+                "TIER_MISMATCH",
+                "Merged units must have the same star tier.",
+            )
+        if int(unit_a.tier) >= int(UnitTier.TIER_3):
             raise PlanningValidationError(
                 "INVALID_TIER",
-                "Only Tier-1 units can be merged; Tier-2 is the maximum tier.",
+                "Tier-3 is already the maximum star rank.",
             )
         if unit_a.position is None or unit_b.position is None:
             raise PlanningValidationError("UNIT_UNPLACED", "Both units must be placed on board.")
-        if HexGridUtility.distance(unit_a.position, unit_b.position) != 1:
-            raise PlanningValidationError(
-                "UNITS_NOT_ADJACENT",
-                "Merged units must occupy adjacent hex cells (distance == 1).",
-            )
         if survivor_cell not in (unit_a.position, unit_b.position):
             raise PlanningValidationError(
                 "INVALID_SURVIVOR_CELL",
@@ -296,6 +346,7 @@ __all__ = [
     "FP_SCALE",
     "DraftOffer",
     "FormationValidator",
+    "MAX_BOARD_UNITS",
     "MAX_DEPLOYMENTS_PER_ROUND",
     "MAX_REROLLS_PER_ROUND",
     "PlanningEvent",

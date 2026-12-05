@@ -41,14 +41,18 @@ class DraftService:
         slot_index: int,
         reroll_index: int = 0,
         avoid_options: tuple[UnitType, UnitType, UnitType] | None = None,
+        pool: tuple[UnitType, ...] | None = None,
     ) -> DraftOffer:
         """Deterministically sample 3 distinct unit types for the given slot."""
         if slot_index < 1 or slot_index > MAX_DEPLOYMENTS_PER_ROUND:
             raise ValueError(f"slot_index must be in 1..{MAX_DEPLOYMENTS_PER_ROUND}.")
         rng = self._build_rng(match_seed, round_number, side, slot_index, reroll_index)
-        sampled = tuple(rng.sample(ALL_UNIT_TYPES, DRAFT_OFFER_SIZE))
+        candidate_pool = (
+            pool if pool is not None and len(pool) >= DRAFT_OFFER_SIZE else ALL_UNIT_TYPES
+        )
+        sampled = tuple(rng.sample(candidate_pool, DRAFT_OFFER_SIZE))
         if avoid_options is not None and sampled == avoid_options:
-            sampled = tuple(rng.sample(ALL_UNIT_TYPES, DRAFT_OFFER_SIZE))
+            sampled = tuple(rng.sample(candidate_pool, DRAFT_OFFER_SIZE))
         return DraftOffer(
             slot_index=slot_index,
             reroll_index=reroll_index,
@@ -68,6 +72,7 @@ class DraftService:
                     side=side,
                     slot_index=1,
                     reroll_index=0,
+                    pool=session.player_decks.get(side),
                 )
                 session.active_offers[side] = offer
                 session.record_event(
@@ -122,6 +127,7 @@ class DraftService:
             side=side,
             slot_index=next_slot,
             reroll_index=0,
+            pool=session.player_decks.get(side),
         )
         session.active_offers[side] = next_offer
         session.record_event(
@@ -167,6 +173,7 @@ class DraftService:
             slot_index=current_offer.slot_index,
             reroll_index=session.reroll_counts[side],
             avoid_options=current_offer.options,
+            pool=session.player_decks.get(side),
         )
         session.active_offers[side] = new_offer
         session.record_event(

@@ -9,6 +9,8 @@ from uuid import uuid4
 
 from app.bots import AIManager, BotDifficulty
 from app.domain import (
+    MAX_ROUNDS,
+    WINS_TO_WIN_MATCH,
     HexBoard,
     HexCoordinate,
     Match,
@@ -21,6 +23,7 @@ from app.domain import (
     RoundPhase,
     TacticalCommandType,
     UnitSpecialization,
+    UnitType,
 )
 from app.services.formation_validator import PlanningSessionState, PlanningValidationError
 from app.services.planning_phase_service import PlanningPhaseService
@@ -101,6 +104,7 @@ class MatchSessionManager:
         auto_opponent: bool = True,
         bot_difficulty: BotDifficulty | str = BotDifficulty.NORMAL,
         auto_timers: bool = True,
+        player_a_deck: list[str] | None = None,
     ) -> ActiveMatchSession:
         """Create and initialize a new 1v1 match in Round 1 PLANNING."""
         resolved_diff = (
@@ -108,6 +112,30 @@ class MatchSessionManager:
             if isinstance(bot_difficulty, BotDifficulty)
             else BotDifficulty.from_str(bot_difficulty)
         )
+        player_decks: dict[PlayerSide, tuple[UnitType, ...]] = {}
+        if player_a_deck is not None:
+            parsed: list[UnitType] = []
+            seen: set[UnitType] = set()
+            for raw_ut in player_a_deck:
+                ut = UnitType(str(raw_ut).strip().upper())
+                if ut in seen:
+                    raise MatchSessionError(
+                        "INVALID_HERO_DECK",
+                        f"Duplicate hero '{ut.value}' in deck.",
+                        400,
+                    )
+                seen.add(ut)
+                parsed.append(ut)
+            if len(parsed) != 5:
+                raise MatchSessionError(
+                    "INVALID_HERO_DECK",
+                    "Battle deck must contain exactly 5 distinct heroes.",
+                    400,
+                )
+            player_decks[PlayerSide.A] = tuple(parsed)
+        if auto_opponent:
+            player_decks[PlayerSide.B] = self.ai_manager.default_bot_deck(resolved_diff)
+
         match_id = f"m_{uuid4().hex[:12]}"
         seed = match_seed or f"seed_{uuid4().hex[:12]}"
         pa = Player(public_id=player_a_id, display_name="Commander", mmr=1000)
@@ -118,7 +146,9 @@ class MatchSessionManager:
             is_bot=auto_opponent,
         )
         match = Match.create(match_id=match_id, mode=MatchMode.PRACTICE, player_a=pa, player_b=pb)
-        planning_session = self._planning.start_planning(match, match_seed=seed)
+        planning_session = self._planning.start_planning(
+            match, match_seed=seed, player_decks=player_decks
+        )
 
         session = ActiveMatchSession(
             match=match,
@@ -412,6 +442,24 @@ class MatchSessionManager:
                 )
                 return {"ok": True, "view": view}
 
+            if action_type == "SWAP_UNITS":
+                self._planning.swap_units(
+                    match,
+                    ps_session,
+                    player_id,
+                    str(payload["unit_a_id"]),
+                    str(payload["unit_b_id"]),
+                )
+                view = self._planning.get_player_view(match, ps_session, player_id)
+                self._emit_to_side(
+                    session,
+                    side,
+                    "DEPLOYMENT_ACK",
+                    {"action": "SWAP_UNITS", "view": view},
+                    request_id=request_id,
+                )
+                return {"ok": True, "view": view}
+
             if action_type == "REROLL_DRAFT":
                 self._planning.reroll_draft(match, ps_session, player_id)
                 view = self._planning.get_player_view(match, ps_session, player_id)
@@ -425,13 +473,14 @@ class MatchSessionManager:
                 return {"ok": True, "view": view}
 
             if action_type == "MERGE_UNITS":
+                spec_raw = str(payload.get("specialization", "NONE"))
                 merged = self._planning.merge_units(
                     match,
                     ps_session,
                     player_id,
                     str(payload["unit_a_id"]),
                     str(payload["unit_b_id"]),
-                    UnitSpecialization(str(payload["specialization"])),
+                    UnitSpecialization(spec_raw),
                     HexCoordinate(int(payload["target_q"]), int(payload["target_r"])),
                 )
                 view = self._planning.get_player_view(match, ps_session, player_id)
@@ -625,6 +674,7 @@ class MatchSessionManager:
             "outcome": result.outcome,
             "reason": result.reason,
             "total_ticks": result.total_ticks,
+            "surviving_counts": result.surviving_counts,
             "scores": result.objective_scores,
             "objectives_controlled": result.objectives_controlled,
             "normalized_hp": result.normalized_hp,
@@ -633,7 +683,11 @@ class MatchSessionManager:
         session.last_round_result = payload
         self._append_and_broadcast(session, "ROUND_RESULT", payload)
 
-        if wins_a >= 2 or wins_b >= 2 or round_state.round_number >= 3:
+        if (
+            wins_a >= WINS_TO_WIN_MATCH
+            or wins_b >= WINS_TO_WIN_MATCH
+            or round_state.round_number >= MAX_ROUNDS
+        ):
             match.state.status = MatchStatus.COMPLETED
             if wins_a > wins_b:
                 match.state.winner_side = PlayerSide.A
@@ -702,13 +756,14 @@ class MatchSessionManager:
             raise MatchSessionError("ROUND_NOT_ENDED", "Current round has not finished.")
 
         next_num = match.state.current_round_number + 1
-        if next_num > 3:
+        if next_num > MAX_ROUNDS:
             raise MatchSessionError("MAX_ROUNDS_REACHED", "No additional rounds remain.")
 
+        previous_board = match.current_round.board
         for ps in match.state.players.values():
             ps.reset_for_round()
         match.state.current_round_number = next_num
-        match.state.rounds.append(Round.create(next_num).state)
+        match.state.rounds.append(Round.create(next_num, previous_board=previous_board).state)
         session.battle_id = None
         session.last_round_result = None
         session.planning_remaining_ms = session.planning_seconds * 1000

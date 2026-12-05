@@ -83,7 +83,7 @@ def test_pvp_websocket_security_reconnect_and_abandonment() -> None:
                     "request_id": "dep-1",
                     "match_id": match_id,
                     "sequence": 3,
-                    "payload": {"offer_choice_index": 0, "q": 0, "r": -2},
+                    "payload": {"offer_choice_index": 0, "q": -1, "r": -2},
                 }
             )
             acc = ws1.receive_json()
@@ -99,7 +99,7 @@ def test_pvp_websocket_security_reconnect_and_abandonment() -> None:
                     "request_id": "dep-1",
                     "match_id": match_id,
                     "sequence": 4,
-                    "payload": {"offer_choice_index": 0, "q": 1, "r": -2},
+                    "payload": {"offer_choice_index": 0, "q": -2, "r": -2},
                 }
             )
             rej_dup = ws1.receive_json()

@@ -5,7 +5,7 @@ from typing import Any
 
 from app.domain.enums import PlayerSide, UnitSpecialization, UnitTier, UnitType
 from app.domain.hex_grid import HexCoordinate
-from app.domain.unit_stats import FP_SCALE, get_unit_definition
+from app.domain.unit_stats import FP_SCALE, compute_tier_stats, get_unit_definition
 
 
 @dataclass
@@ -72,6 +72,59 @@ class Unit:
             attack_interval_ms=definition.attack_interval_ms,
             move_speed_fp=definition.move_speed_fp,
             incoming_damage_mult_fp=FP_SCALE,
+        )
+
+    @classmethod
+    def create_with_tier(
+        cls,
+        *,
+        unit_id: str,
+        owner_id: str,
+        owner_side: PlayerSide,
+        unit_type: UnitType,
+        tier: UnitTier,
+        specialization: UnitSpecialization = UnitSpecialization.NONE,
+        position: HexCoordinate | None = None,
+    ) -> "Unit":
+        """Create a full-health unit scaled to the given star tier."""
+        definition = get_unit_definition(unit_type)
+        max_hp, damage, interval_ms, incoming_fp = compute_tier_stats(
+            unit_type, tier, specialization
+        )
+        return cls(
+            unit_id=unit_id,
+            owner_id=owner_id,
+            owner_side=owner_side,
+            unit_type=unit_type,
+            tier=tier,
+            specialization=specialization,
+            position=position,
+            max_hp=max_hp,
+            current_hp=max_hp,
+            damage=damage,
+            attack_range=definition.attack_range,
+            attack_interval_ms=interval_ms,
+            move_speed_fp=definition.move_speed_fp,
+            incoming_damage_mult_fp=incoming_fp,
+        )
+
+    def clone_full_hp(self) -> "Unit":
+        """Return a fresh full-HP copy preserving identity, position, and star tier."""
+        return Unit(
+            unit_id=self.unit_id,
+            owner_id=self.owner_id,
+            owner_side=self.owner_side,
+            unit_type=self.unit_type,
+            tier=self.tier,
+            specialization=self.specialization,
+            position=self.position,
+            max_hp=self.max_hp,
+            current_hp=self.max_hp,
+            damage=self.damage,
+            attack_range=self.attack_range,
+            attack_interval_ms=self.attack_interval_ms,
+            move_speed_fp=self.move_speed_fp,
+            incoming_damage_mult_fp=self.incoming_damage_mult_fp,
         )
 
     def to_dict(self) -> dict[str, Any]:

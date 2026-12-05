@@ -129,6 +129,15 @@ class MatchActionHandler:
                     HexCoordinate(int(payload["q"]), int(payload["r"])),
                 )
                 return "REPOSITION_UNIT"
+            if action_type == "SWAP_UNITS":
+                planning.swap_units(
+                    match,
+                    ps_session,
+                    player_id,
+                    str(payload["unit_a_id"]),
+                    str(payload["unit_b_id"]),
+                )
+                return "SWAP_UNITS"
             if action_type == "REROLL_DRAFT":
                 planning.reroll_draft(match, ps_session, player_id)
                 return "REROLL_DRAFT"
@@ -139,7 +148,7 @@ class MatchActionHandler:
                     player_id,
                     str(payload["unit_a_id"]),
                     str(payload["unit_b_id"]),
-                    UnitSpecialization(str(payload["specialization"])),
+                    UnitSpecialization(str(payload.get("specialization", "NONE"))),
                     HexCoordinate(int(payload["target_q"]), int(payload["target_r"])),
                 )
                 return "MERGE_UNITS"

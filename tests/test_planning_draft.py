@@ -30,35 +30,40 @@ def test_deterministic_draft_generation_same_seed_same_offers() -> None:
 
 def test_player_a_and_b_receive_independent_offers() -> None:
     svc = DraftService()
-    offers_a = [svc.generate_offer("seed-shared", 1, PlayerSide.A, s) for s in range(1, 5)]
-    offers_b = [svc.generate_offer("seed-shared", 1, PlayerSide.B, s) for s in range(1, 5)]
+    offers_a = [
+        svc.generate_offer("seed-shared", 1, PlayerSide.A, s)
+        for s in range(1, MAX_DEPLOYMENTS_PER_ROUND + 1)
+    ]
+    offers_b = [
+        svc.generate_offer("seed-shared", 1, PlayerSide.B, s)
+        for s in range(1, MAX_DEPLOYMENTS_PER_ROUND + 1)
+    ]
     assert offers_a != offers_b
 
 
-def test_four_selections_per_player_and_completion() -> None:
+def test_three_selections_per_player_and_completion() -> None:
     match = _make_match()
     planning = PlanningPhaseService()
-    session = planning.start_planning(match, "seed-4-units")
+    session = planning.start_planning(match, "seed-3-units")
 
     deploy_coords_a = [
-        HexCoordinate(0, -2),
-        HexCoordinate(1, -2),
-        HexCoordinate(2, -2),
-        HexCoordinate(3, -2),
+        HexCoordinate(-1, -2),
+        HexCoordinate(-2, -2),
+        HexCoordinate(-3, -2),
     ]
     for idx, coord in enumerate(deploy_coords_a):
         unit, next_offer = planning.deploy_unit(match, session, "player_a", 0, coord)
         assert unit.owner_id == "player_a"
-        if idx < 3:
+        if idx < MAX_DEPLOYMENTS_PER_ROUND - 1:
             assert next_offer is not None
             assert next_offer.slot_index == idx + 2
             assert len(set(next_offer.options)) == 3
         else:
             assert next_offer is None
 
-    # Attempting a 5th deployment must fail
+    # Attempting a 4th deployment in the same round must fail
     with pytest.raises(PlanningValidationError) as exc_info:
-        planning.deploy_unit(match, session, "player_a", 0, HexCoordinate(-1, -2))
+        planning.deploy_unit(match, session, "player_a", 0, HexCoordinate(-1, -3))
     assert exc_info.value.code == "MAX_DEPLOYMENTS_REACHED"
 
 

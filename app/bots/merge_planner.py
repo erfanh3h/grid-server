@@ -1,4 +1,4 @@
-"""Merge opportunity detection and strategic merge planning."""
+"""Merge opportunity detection and strategic stack-merge planning."""
 
 from dataclasses import dataclass
 
@@ -14,12 +14,10 @@ from app.domain import (
     UnitType,
 )
 
-_OFFENSIVE_TYPES = frozenset({UnitType.RANGER, UnitType.ARTILLERY, UnitType.RUNNER})
-
 
 @dataclass(frozen=True)
 class MergePlan:
-    """Authoritative merge proposal ready for PlanningPhaseService.merge_units."""
+    """Authoritative stack-merge proposal ready for PlanningPhaseService.merge_units."""
 
     unit_a_id: str
     unit_b_id: str
@@ -31,7 +29,7 @@ class MergePlan:
 
 
 class MergePlanner:
-    """Identifies compatible unit groups and scores Tier-2 merge trade-offs."""
+    """Identifies compatible unit groups and scores Tier-2 / Tier-3 stack-merges."""
 
     @staticmethod
     def find_compatible_groups(
@@ -39,26 +37,24 @@ class MergePlanner:
         *,
         required_count: int = 2,
     ) -> list[list[Unit]]:
-        """Group Tier-1 units by identical UnitType meeting required_count."""
+        """Group upgradable same-type, same-tier units meeting required_count."""
         if required_count < 2:
             raise ValueError("required_count must be >= 2.")
-        by_type: dict[UnitType, list[Unit]] = {}
+        by_key: dict[tuple[UnitType, int], list[Unit]] = {}
         for u in units:
-            if u.tier == UnitTier.TIER_1:
-                by_type.setdefault(u.unit_type, []).append(u)
+            if int(u.tier) < int(UnitTier.TIER_3):
+                by_key.setdefault((u.unit_type, int(u.tier)), []).append(u)
 
         groups: list[list[Unit]] = []
-        for utype in sorted(by_type.keys(), key=lambda t: t.value):
-            bucket = sorted(by_type[utype], key=lambda u: u.unit_id)
+        for key in sorted(by_key.keys(), key=lambda k: (k[0].value, k[1])):
+            bucket = sorted(by_key[key], key=lambda u: u.unit_id)
             if len(bucket) >= required_count:
                 groups.append(bucket)
         return groups
 
     @staticmethod
-    def choose_specialization(unit_type: UnitType) -> UnitSpecialization:
-        if unit_type in _OFFENSIVE_TYPES:
-            return UnitSpecialization.OFFENSIVE
-        return UnitSpecialization.DEFENSIVE
+    def choose_specialization(_unit_type: UnitType) -> UnitSpecialization:
+        return UnitSpecialization.NONE
 
     @staticmethod
     def choose_survivor_cell(
@@ -81,46 +77,46 @@ class MergePlanner:
         primary_objective: ObjectiveId,
         profile: DifficultyProfile,
     ) -> MergePlan | None:
-        """Select highest-value adjacent Tier-1 pair to merge via authoritative rules."""
+        """Select highest-value same-type, same-tier pair to stack-merge."""
         if not profile.evaluate_merges:
             return None
 
-        tier1_units = sorted(
-            (u for u in owned_units if u.tier == UnitTier.TIER_1 and u.position is not None),
-            key=lambda u: u.unit_id,
+        upgradable = sorted(
+            (
+                u
+                for u in owned_units
+                if int(u.tier) < int(UnitTier.TIER_3) and u.position is not None
+            ),
+            key=lambda u: (-int(u.tier), u.unit_id),
         )
         best: MergePlan | None = None
 
-        for idx, ua in enumerate(tier1_units):
-            for ub in tier1_units[idx + 1 :]:
-                if ua.unit_type != ub.unit_type:
+        for idx, ua in enumerate(upgradable):
+            for ub in upgradable[idx + 1 :]:
+                if ua.unit_type != ub.unit_type or ua.tier != ub.tier:
                     continue
                 assert ua.position is not None and ub.position is not None
-                if HexGridUtility.distance(ua.position, ub.position) != 1:
-                    continue
 
-                # Trade-off check: avoid consolidating down to 1 total unit if out of deployments
                 total_after_merge = len(owned_units) - 1
-                base_value = 26.0 * profile.merge_priority_weight
+                base_value = (32.0 if int(ua.tier) == 2 else 26.0) * profile.merge_priority_weight
                 if total_after_merge == 1 and deployments_remaining == 0:
-                    base_value -= 16.0  # Keeping 2 units preserves objective coverage
+                    base_value -= 16.0  # Avoid ending round with only 1 unit if out of picks
                 if ua.unit_type in (UnitType.GUARDIAN, UnitType.RANGER, UnitType.ARTILLERY):
                     base_value += 6.0
 
                 if base_value < profile.merge_min_score:
                     continue
 
-                spec = self.choose_specialization(ua.unit_type)
                 survivor = self.choose_survivor_cell(ua.position, ub.position, primary_objective)
                 plan = MergePlan(
                     unit_a_id=ua.unit_id,
                     unit_b_id=ub.unit_id,
                     unit_type=ua.unit_type,
-                    specialization=spec,
+                    specialization=UnitSpecialization.NONE,
                     survivor_cell=survivor,
                     score=base_value,
                     reason=(
-                        f"Adjacent Tier-1 {ua.unit_type.value} pair merges to {spec.value} Tier-2 "
+                        f"Stack {ua.unit_type.value} T{int(ua.tier)} pair to T{int(ua.tier) + 1} "
                         f"at ({survivor.q}, {survivor.r})."
                     ),
                 )

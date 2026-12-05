@@ -65,7 +65,7 @@ class BotController:
 
             try:
                 self._apply_proposal(match, session, planning_service, proposal)
-                if proposal.action_type == "REPOSITION_UNIT":
+                if proposal.action_type in ("REPOSITION_UNIT", "SWAP_UNITS"):
                     repositions_used += 1
                 self.debugger.record_decision(
                     round_number=round_num,
@@ -147,6 +147,14 @@ class BotController:
                 self.bot_id,
                 str(proposal.payload["unit_id"]),
                 proposal.payload["coord"],
+            )
+        elif proposal.action_type == "SWAP_UNITS":
+            planning_service.swap_units(
+                match,
+                session,
+                self.bot_id,
+                str(proposal.payload["unit_a_id"]),
+                str(proposal.payload["unit_b_id"]),
             )
         elif proposal.action_type == "SELECT_COMMAND":
             planning_service.select_command(

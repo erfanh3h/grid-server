@@ -5,9 +5,40 @@ from typing import Any
 from app.bots.bot_controller import BotController
 from app.bots.difficulty import BotDifficulty
 from app.bots.opponent_analyzer import OpponentAnalysis, OpponentAnalyzer
-from app.domain import Match, PlayerSide, RoundPhase
+from app.domain import Match, PlayerSide, RoundPhase, UnitType
 from app.services.formation_validator import PlanningSessionState
 from app.services.planning_phase_service import PlanningPhaseService
+
+BOT_DECKS_BY_DIFFICULTY: dict[BotDifficulty, tuple[UnitType, ...]] = {
+    BotDifficulty.EASY: (
+        UnitType.GUARDIAN,
+        UnitType.RUNNER,
+        UnitType.RANGER,
+        UnitType.ARTILLERY,
+        UnitType.RELAY,
+    ),
+    BotDifficulty.NORMAL: (
+        UnitType.GUARDIAN,
+        UnitType.RUNNER,
+        UnitType.RANGER,
+        UnitType.ARTILLERY,
+        UnitType.RELAY,
+    ),
+    BotDifficulty.HARD: (
+        UnitType.GUARDIAN,
+        UnitType.RANGER,
+        UnitType.ARTILLERY,
+        UnitType.RELAY,
+        UnitType.DISRUPTOR,
+    ),
+    BotDifficulty.EXPERT: (
+        UnitType.GUARDIAN,
+        UnitType.RUNNER,
+        UnitType.ARTILLERY,
+        UnitType.RELAY,
+        UnitType.DISRUPTOR,
+    ),
+}
 
 
 class AIManager:
@@ -17,6 +48,16 @@ class AIManager:
         self._controllers: dict[tuple[str, str], BotController] = {}
         self._analysis_cache: dict[tuple[str, int, str], OpponentAnalysis] = {}
         self._analyzer = OpponentAnalyzer()
+
+    @staticmethod
+    def default_bot_deck(difficulty: BotDifficulty | str) -> tuple[UnitType, ...]:
+        """Return the deterministic 5-hero Battle Deck for the given bot difficulty."""
+        diff = (
+            difficulty
+            if isinstance(difficulty, BotDifficulty)
+            else BotDifficulty.from_str(difficulty)
+        )
+        return BOT_DECKS_BY_DIFFICULTY[diff]
 
     def register_bot(
         self,

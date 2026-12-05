@@ -17,6 +17,7 @@ from app.simulation.models import (
 )
 from app.simulation.movement import MovementSystem
 from app.simulation.simulator import CombatSimulator
+from app.simulation.skills import SkillSystem
 from app.simulation.targeting import TargetingSystem
 from app.simulation.victory import VictorySystem
 
@@ -38,6 +39,7 @@ __all__ = [
     "DefenseType",
     "ManagedBattle",
     "MovementSystem",
+    "SkillSystem",
     "TargetingPolicy",
     "TargetingSystem",
     "VictorySystem",

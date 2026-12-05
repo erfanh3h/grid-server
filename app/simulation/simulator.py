@@ -7,6 +7,7 @@ from app.domain import (
     ObjectiveControlState,
     PlayerSide,
 )
+from app.services.formation_validator import round_half_up
 from app.simulation.damage import DamageSystem
 from app.simulation.death import DeathSystem
 from app.simulation.models import (
@@ -17,6 +18,7 @@ from app.simulation.models import (
     CombatUnit,
 )
 from app.simulation.movement import MovementSystem
+from app.simulation.skills import SkillSystem
 from app.simulation.targeting import TargetingSystem
 from app.simulation.victory import VictorySystem
 
@@ -31,12 +33,14 @@ class CombatSimulator:
         damage_system: DamageSystem | None = None,
         death_system: DeathSystem | None = None,
         victory_system: VictorySystem | None = None,
+        skill_system: SkillSystem | None = None,
     ) -> None:
         self.movement = movement_system or MovementSystem()
         self.targeting = targeting_system or TargetingSystem()
         self.damage = damage_system or DamageSystem()
         self.death = death_system or DeathSystem()
         self.victory = victory_system or VictorySystem()
+        self.skills = skill_system or SkillSystem()
 
     @staticmethod
     def create_state(
@@ -169,8 +173,11 @@ class CombatSimulator:
                     continue
                 state.processed_action_ids.add(action.action_id)
 
-        # 2) Movement sub-phase
-        self.movement.step(state)
+        # 2) Effect & aura refresh + optional Movement sub-phase
+        self.skills.refresh_tick_effects(state)
+        if state.config.enable_movement:
+            self.movement.step(state)
+            self.skills.refresh_tick_effects(state)
 
         # 3) Combat sub-phase against start-of-combat alive snapshot (prevents turn-order bias)
         combat_snapshot = sorted(
@@ -191,7 +198,25 @@ class CombatSimulator:
             if target is None:
                 continue
 
-            self.damage.apply_attack(attacker, target, state)
+            if self.skills.can_cast_skill(attacker):
+                self.skills.cast_signature_skill(
+                    attacker, target, combat_snapshot, self.damage, state
+                )
+            else:
+                res = self.damage.apply_attack(attacker, target, state)
+                if res is not None:
+                    if attacker.unit_type == "ARTILLERY":
+                        splash = max(1, round_half_up(res.final_damage * 35, 100))
+                        for enemy in combat_snapshot:
+                            if (
+                                enemy.alive
+                                and enemy.owner_side != attacker.owner_side
+                                and enemy.unit_id != target.unit_id
+                                and HexGridUtility.distance(target.position, enemy.position) <= 1
+                            ):
+                                self.damage.apply_direct_damage(attacker, enemy, splash, state)
+                    elif attacker.unit_type == "DISRUPTOR":
+                        target.stats.slow_ticks = max(target.stats.slow_ticks, 6)
             attacker.attack_cooldown_ms_fp += attacker.stats.attack_interval_ms * FP_SCALE
 
         # 4) Simultaneous death processing

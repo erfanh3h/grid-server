@@ -43,9 +43,10 @@ class CombatConfig:
 
     tick_ms: int = 250
     max_ticks: int = 180
-    targeting_policy: TargetingPolicy = TargetingPolicy.OBJECTIVE_PRIORITY
+    targeting_policy: TargetingPolicy = TargetingPolicy.NEAREST_FIRST
     eliminate_ends_battle: bool = True
-    enable_objectives: bool = True
+    enable_objectives: bool = False
+    enable_movement: bool = False
     objective_score_interval_ms: int = 5000
     battle_seed: str = "default-battle-seed"
 
@@ -78,6 +79,11 @@ class CombatStats:
     incoming_damage_mult_fp: int = FP_SCALE
     attack_type: AttackType = AttackType.PHYSICAL
     defense_type: DefenseType = DefenseType.STANDARD
+    max_energy: int = 0
+    current_energy: int = 0
+    shield_hp: int = 0
+    shield_ticks: int = 0
+    slow_ticks: int = 0
     modifiers: dict[str, int] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
@@ -105,6 +111,8 @@ class CombatUnit:
     unit_type: str
     position: HexCoordinate
     stats: CombatStats
+    tier: int = 1
+    specialization: str = "NONE"
     move_progress_fp: int = 0
     attack_cooldown_ms_fp: int = 0
     attack_count: int = 0
@@ -127,12 +135,22 @@ class CombatUnit:
         """Adapt a domain Unit into a CombatUnit without duplicating baseline stats."""
         if unit.position is None:
             raise ValueError(f"Unit '{unit.unit_id}' must have a board position to enter combat.")
+        hero_energy = 4 if unit.unit_type.value in {
+            "GUARDIAN",
+            "RUNNER",
+            "RANGER",
+            "ARTILLERY",
+            "RELAY",
+            "DISRUPTOR",
+        } else 0
         return cls(
             unit_id=unit.unit_id,
             owner_id=unit.owner_id,
             owner_side=unit.owner_side,
             unit_type=unit.unit_type.value,
             position=unit.position,
+            tier=int(unit.tier),
+            specialization=unit.specialization.value,
             stats=CombatStats(
                 max_hp=unit.max_hp,
                 current_hp=unit.current_hp,
@@ -147,6 +165,7 @@ class CombatUnit:
                 incoming_damage_mult_fp=unit.incoming_damage_mult_fp,
                 attack_type=attack_type,
                 defense_type=defense_type,
+                max_energy=hero_energy,
             ),
             alive=unit.current_hp > 0,
         )
@@ -157,10 +176,15 @@ class CombatUnit:
             "owner_id": self.owner_id,
             "owner_side": self.owner_side.value,
             "unit_type": self.unit_type,
+            "tier": self.tier,
+            "specialization": self.specialization,
             "q": self.position.q,
             "r": self.position.r,
             "max_hp": self.stats.max_hp,
             "current_hp": self.stats.current_hp,
+            "shield_hp": self.stats.shield_hp,
+            "energy": self.stats.current_energy,
+            "max_energy": self.stats.max_energy,
             "attack_damage": self.stats.attack_damage,
             "attack_range": self.stats.attack_range,
             "attack_interval_ms": self.stats.attack_interval_ms,

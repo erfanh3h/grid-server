@@ -20,9 +20,24 @@ def _get_pvp_manager(request: Request) -> MatchManager:
 
 
 @router.post("/test", status_code=status.HTTP_201_CREATED)
-async def create_test_match(payload: CreateTestMatchRequest, request: Request) -> JSONResponse:
+async def create_test_match(
+    payload: CreateTestMatchRequest,
+    request: Request,
+    authorization: str | None = Header(default=None),
+) -> JSONResponse:
     """Create a complete practice match session starting in Round 1 PLANNING."""
     manager = _get_practice_manager(request)
+    resolved_deck = payload.player_deck
+    if resolved_deck is None and authorization and authorization.startswith("Bearer "):
+        try:
+            sess_mgr: PlayerSessionManager = request.app.state.session_manager
+            pid = sess_mgr.verify_token(authorization.removeprefix("Bearer ").strip()).player_id
+            prog_svc = getattr(request.app.state, "progression_service", None)
+            if prog_svc is not None:
+                deck_data = await prog_svc.get_hero_deck(pid)
+                resolved_deck = deck_data.get("deck_unit_types")
+        except Exception:
+            resolved_deck = None
     try:
         session = manager.create_match(
             player_a_id=payload.player_a_id,
@@ -32,7 +47,10 @@ async def create_test_match(payload: CreateTestMatchRequest, request: Request) -
             auto_opponent=payload.auto_opponent,
             bot_difficulty=payload.bot_difficulty,
             auto_timers=payload.auto_timers,
+            player_a_deck=resolved_deck,
         )
+    except MatchSessionError as exc:
+        raise AppError(code=exc.code, message=exc.message, status_code=exc.status_code) from exc
     except ValueError as exc:
         raise AppError(
             code="INVALID_BOT_DIFFICULTY",

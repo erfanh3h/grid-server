@@ -7,14 +7,19 @@ from app.bots import AIManager, BotController, BotDifficulty, OpponentAnalysis
 from app.config.settings import Settings
 from app.domain import (
     HexCoordinate,
+    HexGridUtility,
     Match,
     MatchMode,
     Player,
     PlayerSide,
     RoundPhase,
+    Unit,
+    UnitTier,
+    UnitType,
 )
 from app.main import create_app
 from app.services import PlanningPhaseService
+from app.services.formation_validator import DraftOffer
 
 
 def test_all_four_difficulties_complete_preparation_deterministically() -> None:
@@ -47,7 +52,11 @@ def test_all_four_difficulties_complete_preparation_deterministically() -> None:
             assert match.get_player_state("bot").locked is True
             units = match.current_round.board.units_for_side(PlayerSide.B)
             assert 1 <= len(units) <= 4
-            assert all(u.position is not None and u.position.r >= 2 for u in units)
+            assert all(
+                u.position is not None
+                and HexGridUtility.is_in_deployment_zone(u.position, PlayerSide.B)
+                for u in units
+            )
             runs.append([(u.unit_type.value, u.position.q, u.position.r) for u in units])  # type: ignore[union-attr]
 
         # Same seed + same difficulty -> identical deterministic placement
@@ -103,7 +112,7 @@ def test_bot_recovers_safely_from_invalid_proposal() -> None:
                 action_type="DEPLOY_UNIT",
                 score=10.0,
                 reason="Invalid cell test",
-                payload={"offer_choice_index": 0, "coord": HexCoordinate(0, 0)},  # Illegal zone!
+                payload={"offer_choice_index": 0, "coord": HexCoordinate(-1, -2)},  # Illegal zone!
             )
 
     controller = BotController(
@@ -174,3 +183,63 @@ async def test_ai_debug_endpoint_disabled_in_production() -> None:
         resp = await ac.get("/api/v1/matches/any-id/ai-debug")
     assert resp.status_code == 403
     assert resp.json()["error"]["code"] == "DEBUG_ENDPOINT_DISABLED"
+
+
+def test_bot_5_hero_deck_and_full_board_drop_stack_to_tier3() -> None:
+    expert_deck = AIManager.default_bot_deck(BotDifficulty.EXPERT)
+    assert len(expert_deck) == 5
+    assert len(set(expert_deck)) == 5
+
+    planning = PlanningPhaseService()
+    pa = Player(public_id="human", display_name="Human")
+    pb = Player(public_id="bot", display_name="Bot", is_bot=True)
+    match = Match.create("m-t3-bot", MatchMode.PRACTICE, pa, pb)
+    session = planning.start_planning(
+        match, match_seed="bot-t3-seed", player_decks={PlayerSide.B: expert_deck}
+    )
+    assert session.active_offers[PlayerSide.B] is not None
+    assert all(opt in expert_deck for opt in session.active_offers[PlayerSide.B].options)
+
+    # Pre-populate bot's 5-unit capped board with a Tier-2 Guardian
+    guard_t2 = Unit.create_tier1(
+        "bot_g2", "bot", PlayerSide.B, UnitType.GUARDIAN, HexCoordinate(0, 2)
+    )
+    guard_t2.tier = UnitTier.TIER_2
+    match.current_round.board.place_unit(guard_t2, HexCoordinate(0, 2))
+    coords = [
+        HexCoordinate(-1, 2),
+        HexCoordinate(1, 2),
+        HexCoordinate(0, 3),
+        HexCoordinate(-1, 3),
+    ]
+    for i, (ut, c) in enumerate(
+        zip(
+            (UnitType.RUNNER, UnitType.ARTILLERY, UnitType.RELAY, UnitType.DISRUPTOR),
+            coords,
+            strict=True,
+        )
+    ):
+        match.current_round.board.place_unit(
+            Unit.create_tier1(f"bot_f{i}", "bot", PlayerSide.B, ut), c
+        )
+
+    # Offer Guardian -> capped bot must drop-stack onto bot_g2 to produce a ★3 Guardian
+    session.active_offers[PlayerSide.B] = DraftOffer(
+        slot_index=1,
+        reroll_index=0,
+        options=(UnitType.DISRUPTOR, UnitType.GUARDIAN, UnitType.ARTILLERY),
+    )
+    ai_mgr = AIManager()
+    ai_mgr.run_bot_preparation(
+        match=match,
+        session=session,
+        planning_service=planning,
+        bot_id="bot",
+        bot_side=PlayerSide.B,
+        difficulty=BotDifficulty.EXPERT,
+    )
+    bot_units = match.current_round.board.units_for_side(PlayerSide.B)
+    assert len(bot_units) <= 5
+    assert any(
+        u.unit_type == UnitType.GUARDIAN and u.tier == UnitTier.TIER_3 for u in bot_units
+    )

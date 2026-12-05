@@ -46,7 +46,7 @@ async def test_match_lifecycle_rest_actions_merge_and_rejections(client: AsyncCl
             "player_id": "alice",
             "request_id": "req-deploy-1",
             "action_type": "DEPLOY_UNIT",
-            "payload": {"offer_choice_index": 0, "q": 0, "r": -2},
+            "payload": {"offer_choice_index": 0, "q": -1, "r": -2},
         },
     )
     assert deploy_resp.status_code == 200
@@ -58,11 +58,11 @@ async def test_match_lifecycle_rest_actions_merge_and_rejections(client: AsyncCl
             "player_id": "alice",
             "request_id": "req-move-1",
             "action_type": "REPOSITION_UNIT",
-            "payload": {"unit_id": u1_id, "q": 1, "r": -2},
+            "payload": {"unit_id": u1_id, "q": -2, "r": -2},
         },
     )
     assert move_resp.status_code == 200
-    assert move_resp.json()["view"]["visible_units"][0]["position"] == {"q": 1, "r": -2}
+    assert move_resp.json()["view"]["visible_units"][0]["position"] == {"q": -2, "r": -2}
 
     # 4) Reject duplicate request_id (409) and fabricated damage/victory claims (403)
     dup_resp = await client.post(
@@ -71,7 +71,7 @@ async def test_match_lifecycle_rest_actions_merge_and_rejections(client: AsyncCl
             "player_id": "alice",
             "request_id": "req-move-1",
             "action_type": "REPOSITION_UNIT",
-            "payload": {"unit_id": u1_id, "q": 0, "r": -2},
+            "payload": {"unit_id": u1_id, "q": -1, "r": -2},
         },
     )
     assert dup_resp.status_code == 409
@@ -87,14 +87,14 @@ async def test_match_lifecycle_rest_actions_merge_and_rejections(client: AsyncCl
     )
     assert cheat_resp.status_code == 403
 
-    # 5) Invalid outside-zone placement rejected cleanly
+    # 5) Invalid outside-zone placement rejected cleanly (Player B's Top-Mid sector (0, -2))
     bad_deploy = await client.post(
         f"/api/v1/matches/{match_id}/actions",
         json={
             "player_id": "alice",
             "request_id": "req-bad-zone",
             "action_type": "DEPLOY_UNIT",
-            "payload": {"offer_choice_index": 0, "q": 0, "r": 0},
+            "payload": {"offer_choice_index": 0, "q": 0, "r": -2},
         },
     )
     assert bad_deploy.status_code == 400
@@ -132,7 +132,7 @@ def test_match_websocket_planning_to_battle_reconnect_and_results() -> None:
                 {
                     "type": "DEPLOY_UNIT",
                     "request_id": "ws-dep-1",
-                    "payload": {"offer_choice_index": 0, "q": 0, "r": -2},
+                    "payload": {"offer_choice_index": 0, "q": -1, "r": -2},
                 }
             )
             ack = ws.receive_json()

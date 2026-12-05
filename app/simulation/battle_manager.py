@@ -96,32 +96,32 @@ class BattleManager:
         player_b_id: str = "player_b",
         config: CombatConfig | None = None,
     ) -> ManagedBattle:
-        """Create a balanced 3v3 demo battle on the 37-hex board for testing & visualization."""
+        """Create a balanced 3v3 demo battle clustered around the Common sector."""
         board = HexBoard()
         specs = [
             (
                 "a_guard", player_a_id, PlayerSide.A, UnitType.GUARDIAN,
-                HexCoordinate(0, -2), 15, 0, 1000, AttackType.PHYSICAL,
+                HexCoordinate(0, -1), 15, 0, 1000, AttackType.PHYSICAL,
             ),
             (
                 "a_ranger", player_a_id, PlayerSide.A, UnitType.RANGER,
-                HexCoordinate(1, -3), 0, 5, 2000, AttackType.PHYSICAL,
+                HexCoordinate(1, -2), 0, 5, 2000, AttackType.PHYSICAL,
             ),
             (
                 "a_disrupt", player_a_id, PlayerSide.A, UnitType.DISRUPTOR,
-                HexCoordinate(-1, -2), 5, 10, 1500, AttackType.MAGICAL,
+                HexCoordinate(-1, -1), 5, 10, 1500, AttackType.MAGICAL,
             ),
             (
                 "b_guard", player_b_id, PlayerSide.B, UnitType.GUARDIAN,
-                HexCoordinate(0, 2), 15, 0, 1000, AttackType.PHYSICAL,
+                HexCoordinate(0, 0), 15, 0, 1000, AttackType.PHYSICAL,
             ),
             (
                 "b_runner", player_b_id, PlayerSide.B, UnitType.RUNNER,
-                HexCoordinate(-1, 2), 0, 5, 2500, AttackType.PHYSICAL,
+                HexCoordinate(-1, 0), 0, 5, 2500, AttackType.PHYSICAL,
             ),
             (
                 "b_artillery", player_b_id, PlayerSide.B, UnitType.ARTILLERY,
-                HexCoordinate(-1, 3), 5, 10, 1500, AttackType.MAGICAL,
+                HexCoordinate(-1, 1), 5, 10, 1500, AttackType.MAGICAL,
             ),
         ]
         combat_units: list[CombatUnit] = []

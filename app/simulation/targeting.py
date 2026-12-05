@@ -5,7 +5,7 @@ from app.simulation.models import CombatState, CombatUnit, TargetingPolicy
 
 
 class TargetingSystem:
-    """Selects valid in-range targets using a configurable priority policy."""
+    """Selects valid targets using range checks (moving mode) or frontline row rules."""
 
     @staticmethod
     def _is_occupying_objective(coord: HexCoordinate, state: CombatState) -> bool:
@@ -24,12 +24,23 @@ class TargetingSystem:
         candidate: CombatUnit,
         state: CombatState,
         policy: TargetingPolicy,
-    ) -> tuple[int, int, str]:
+    ) -> tuple[int, int, int, str]:
         dist = HexGridUtility.distance(attacker.position, candidate.position)
+
+        if not state.config.enable_movement:
+            # Runner assassin bypasses Guardians to strike fragile carries / supports
+            if attacker.unit_type == "RUNNER":
+                is_tank = 1 if candidate.unit_type == "GUARDIAN" else 0
+                return (is_tank, candidate.stats.current_hp, dist, candidate.unit_id)
+            if policy == TargetingPolicy.LOWEST_HP:
+                return (0, candidate.stats.current_hp, dist, candidate.unit_id)
+            is_non_tank = 0 if candidate.unit_type == "GUARDIAN" else 1
+            return (dist, is_non_tank, candidate.stats.current_hp, candidate.unit_id)
+
         if policy == TargetingPolicy.NEAREST_FIRST:
-            return (0, dist, candidate.unit_id)
+            return (0, dist, 0, candidate.unit_id)
         if policy == TargetingPolicy.LOWEST_HP:
-            return (candidate.stats.current_hp, dist, candidate.unit_id)
+            return (candidate.stats.current_hp, dist, 0, candidate.unit_id)
 
         # Default: OBJECTIVE_PRIORITY (occupying -> threatening -> nearest -> stable unit_id)
         if self._is_occupying_objective(candidate.position, state):
@@ -38,7 +49,7 @@ class TargetingSystem:
             tier_prio = 1
         else:
             tier_prio = 2
-        return (tier_prio, dist, candidate.unit_id)
+        return (tier_prio, dist, 0, candidate.unit_id)
 
     def select_target(
         self,
@@ -47,7 +58,7 @@ class TargetingSystem:
         state: CombatState,
         policy: TargetingPolicy | None = None,
     ) -> CombatUnit | None:
-        """Select highest-priority alive enemy within attacker's hex attack range."""
+        """Select highest-priority alive enemy strictly within attack range."""
         if not attacker.alive:
             return None
 

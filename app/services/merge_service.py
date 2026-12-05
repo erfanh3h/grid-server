@@ -1,4 +1,4 @@
-"""Authoritative Tier-1 -> Tier-2 unit merging service."""
+"""Authoritative Star-Tier stack-merge service (Tier 1 -> Tier 2 -> Tier 3)."""
 
 from app.domain import (
     FP_SCALE,
@@ -7,6 +7,7 @@ from app.domain import (
     Unit,
     UnitSpecialization,
     UnitTier,
+    compute_tier_stats,
     get_unit_definition,
 )
 from app.services.formation_validator import (
@@ -15,20 +16,9 @@ from app.services.formation_validator import (
     round_half_up,
 )
 
-# Specialization multipliers scaled by 100 for exact integer arithmetic.
-_OFFENSIVE_HP_PCT = 125
-_OFFENSIVE_DMG_PCT = 150
-_OFFENSIVE_INTERVAL_PCT = 90
-_OFFENSIVE_INCOMING_FP = FP_SCALE
-
-_DEFENSIVE_HP_PCT = 170
-_DEFENSIVE_DMG_PCT = 115
-_DEFENSIVE_INTERVAL_PCT = 100
-_DEFENSIVE_INCOMING_FP = 8_000
-
 
 class MergeService:
-    """Combines two identical adjacent Tier-1 units into one Tier-2 specialist."""
+    """Combines two identical same-tier units into a higher star tier (Tier 2 or Tier 3)."""
 
     def merge_units(
         self,
@@ -37,39 +27,32 @@ class MergeService:
         player_id: str,
         unit_a_id: str,
         unit_b_id: str,
-        specialization: UnitSpecialization,
-        survivor_cell: HexCoordinate,
+        specialization: UnitSpecialization = UnitSpecialization.NONE,
+        survivor_cell: HexCoordinate | None = None,
     ) -> Unit:
-        """Validate and execute a Tier-1 -> Tier-2 unit merge."""
+        """Validate and execute a stack-merge upgrade (Tier 1->2 or Tier 2->3)."""
         round_state, player_state = FormationValidator.require_planning_and_unlocked(
             match, player_id
         )
+        unit_a_preview = FormationValidator.validate_unit_ownership(match, player_id, unit_a_id)
+        resolved_cell = survivor_cell or unit_a_preview.position
+        assert resolved_cell is not None
+
         unit_a, unit_b = FormationValidator.validate_merge_request(
             match=match,
             player_id=player_id,
             unit_a_id=unit_a_id,
             unit_b_id=unit_b_id,
             specialization=specialization,
-            survivor_cell=survivor_cell,
+            survivor_cell=resolved_cell,
         )
 
+        new_tier = UnitTier(int(unit_a.tier) + 1)
         base_def = get_unit_definition(unit_a.unit_type)
-        if specialization == UnitSpecialization.OFFENSIVE:
-            new_max_hp = round_half_up(base_def.max_hp * _OFFENSIVE_HP_PCT, 100)
-            new_damage = round_half_up(base_def.damage * _OFFENSIVE_DMG_PCT, 100)
-            new_interval_ms = round_half_up(
-                base_def.attack_interval_ms * _OFFENSIVE_INTERVAL_PCT, 100
-            )
-            new_incoming_fp = _OFFENSIVE_INCOMING_FP
-        else:
-            new_max_hp = round_half_up(base_def.max_hp * _DEFENSIVE_HP_PCT, 100)
-            new_damage = round_half_up(base_def.damage * _DEFENSIVE_DMG_PCT, 100)
-            new_interval_ms = round_half_up(
-                base_def.attack_interval_ms * _DEFENSIVE_INTERVAL_PCT, 100
-            )
-            new_incoming_fp = _DEFENSIVE_INCOMING_FP
+        new_max_hp, new_damage, new_interval_ms, new_incoming_fp = compute_tier_stats(
+            unit_a.unit_type, new_tier, specialization
+        )
 
-        # Average original health percentages using deterministic fixed-point basis points.
         pct_a_fp = (unit_a.current_hp * FP_SCALE) // unit_a.max_hp
         pct_b_fp = (unit_b.current_hp * FP_SCALE) // unit_b.max_hp
         avg_pct_fp = (pct_a_fp + pct_b_fp) // 2
@@ -88,7 +71,7 @@ class MergeService:
             owner_id=player_id,
             owner_side=side,
             unit_type=unit_a.unit_type,
-            tier=UnitTier.TIER_2,
+            tier=new_tier,
             specialization=specialization,
             position=None,
             max_hp=new_max_hp,
@@ -105,9 +88,9 @@ class MergeService:
         board = round_state.board
         board.remove_unit(unit_a.unit_id)
         board.remove_unit(unit_b.unit_id)
-        board.place_unit(merged_unit, survivor_cell)
+        board.place_unit(merged_unit, resolved_cell)
 
-        vacated_cell = pos_b if survivor_cell == pos_a else pos_a
+        vacated_cell = pos_b if resolved_cell == pos_a else pos_a
         session.record_event(
             round_number=round_state.round_number,
             event_type="UNIT_MERGED",
@@ -116,8 +99,9 @@ class MergeService:
                 "source_unit_ids": [unit_a.unit_id, unit_b.unit_id],
                 "merged_unit_id": merged_unit.unit_id,
                 "unit_type": merged_unit.unit_type.value,
+                "new_tier": int(new_tier),
                 "specialization": specialization.value,
-                "survivor_cell": survivor_cell.to_dict(),
+                "survivor_cell": resolved_cell.to_dict(),
                 "vacated_cell": vacated_cell.to_dict() if vacated_cell is not None else None,
                 "new_max_hp": new_max_hp,
                 "new_current_hp": new_current_hp,

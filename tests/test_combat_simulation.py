@@ -52,7 +52,9 @@ def test_attack_and_movement_timing_and_multi_unit_battle() -> None:
         round_number=1,
         board=board,
         units=[a1, b1],
-        config=CombatConfig(tick_ms=250, max_ticks=40, enable_objectives=False),
+        config=CombatConfig(
+            tick_ms=250, max_ticks=40, enable_objectives=False, enable_movement=True
+        ),
     )
 
     result = sim.run_to_completion(state)
@@ -100,7 +102,9 @@ def test_battle_timeout_and_draw_on_equal_state() -> None:
         round_number=1,
         board=board,
         units=[a1, b1],
-        config=CombatConfig(tick_ms=250, max_ticks=8, enable_objectives=True),
+        config=CombatConfig(
+            tick_ms=250, max_ticks=8, enable_objectives=True, enable_movement=True
+        ),
     )
     result = sim.run_to_completion(state)
     assert result.winner_side is None
@@ -139,3 +143,42 @@ def test_deterministic_simulation_identical_seed_identical_events() -> None:
     res2, events2 = _run_once("det-seed-999")
     assert res1 == res2
     assert events1 == events2
+
+
+def test_stationary_combat_no_movement_and_range_enforcement() -> None:
+    """Zero-movement combat clashes strictly within each unit's attack_range."""
+    board = HexBoard()
+    # Adjacent frontline clash (distance = 1): guard_a vs front_b
+    guard_a = _make_unit("guard_a", PlayerSide.A, HexCoordinate(0, -1), hp=250, dmg=30, rng=1)
+    guard_a.unit_type = "GUARDIAN"
+    front_b = _make_unit("front_b", PlayerSide.B, HexCoordinate(0, 0), hp=180, dmg=20, rng=1)
+    front_b.unit_type = "GUARDIAN"
+    # Backline ranger (distance = 3 from guard_a): can snipe guard_a, guard_a cannot reach it
+    back_b = _make_unit("back_b", PlayerSide.B, HexCoordinate(0, 2), hp=90, dmg=10, rng=3)
+    back_b.unit_type = "RANGER"
+
+    sim = CombatSimulator()
+    state = sim.create_state(
+        match_id="m_stationary",
+        round_number=1,
+        board=board,
+        units=[guard_a, front_b, back_b],
+        config=CombatConfig(tick_ms=250, max_ticks=30),
+    )
+    # Run 3 ticks -> zero movement, front_b takes hits, back_b stays out of range 1
+    for _ in range(3):
+        sim.step_tick(state)
+    event_types = [e.event_type for e in state.events]
+    assert "UnitMoved" not in event_types
+    assert front_b.stats.current_hp < 180
+    assert back_b.stats.current_hp == 90
+
+    # Range 1 unit cannot target out-of-range enemy; Range 3 Ranger CAN target guard_a from (0, 2)
+    assert sim.targeting.select_target(guard_a, [back_b], state) is None
+    assert sim.targeting.select_target(back_b, [guard_a], state) is guard_a
+
+    # Range 1 Assassin adjacent to back_b strikes back_b instead of distant frontline
+    runner_a = _make_unit("runner_a", PlayerSide.A, HexCoordinate(0, 1), hp=90, dmg=25, rng=1)
+    runner_a.unit_type = "RUNNER"
+    chosen = sim.targeting.select_target(runner_a, [front_b, back_b], state)
+    assert chosen is back_b

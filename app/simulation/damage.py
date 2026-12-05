@@ -47,9 +47,11 @@ class DamageSystem:
         battle_seed: str,
         tick: int,
         attack_seq: int,
+        damage_mult_pct: int = 100,
+        override_attack_type: AttackType | None = None,
     ) -> tuple[int, int, bool]:
         """Compute (raw_after_crit, final_mitigated_damage, is_critical) deterministically."""
-        raw_damage = attacker.stats.attack_damage
+        raw_damage = round_half_up(attacker.stats.attack_damage * damage_mult_pct, 100)
         is_critical = DamageSystem._roll_crit(
             battle_seed=battle_seed,
             tick=tick,
@@ -60,7 +62,8 @@ class DamageSystem:
         if is_critical:
             raw_damage = round_half_up(raw_damage * attacker.stats.crit_damage_mult_fp, FP_SCALE)
 
-        if attacker.stats.attack_type == AttackType.MAGICAL:
+        atk_type = override_attack_type or attacker.stats.attack_type
+        if atk_type == AttackType.MAGICAL:
             resistance = max(0, target.stats.magic_resistance)
         else:
             resistance = max(0, target.stats.armor)
@@ -71,17 +74,72 @@ class DamageSystem:
         final_damage = max(1, after_incoming) if attacker.stats.attack_damage > 0 else 0
         return raw_damage, final_damage, is_critical
 
+    @staticmethod
+    def _consume_shield_and_hp(target: CombatUnit, amount: int) -> None:
+        rem = amount
+        if target.stats.shield_hp > 0:
+            absorbed = min(target.stats.shield_hp, rem)
+            target.stats.shield_hp -= absorbed
+            rem -= absorbed
+            if target.stats.shield_hp == 0:
+                target.stats.shield_ticks = 0
+        if rem > 0:
+            target.stats.current_hp = max(0, target.stats.current_hp - rem)
+
+    def apply_direct_damage(
+        self,
+        attacker: CombatUnit,
+        target: CombatUnit,
+        amount: int,
+        state: CombatState,
+    ) -> None:
+        """Apply direct splash/AoE damage cleanly with shield absorption and energy gain."""
+        if not target.alive or amount <= 0:
+            return
+        self._consume_shield_and_hp(target, amount)
+        if target.stats.max_energy > 0 and target.stats.current_hp > 0:
+            target.stats.current_energy = min(
+                target.stats.max_energy, target.stats.current_energy + 1
+            )
+        state.emit(
+            "DamageApplied",
+            player_side=attacker.owner_side,
+            unit_ids=(attacker.unit_id, target.unit_id),
+            coords=(target.position,),
+            payload={
+                "attacker_id": attacker.unit_id,
+                "target_id": target.unit_id,
+                "attack_type": attacker.stats.attack_type.value,
+                "raw_damage": amount,
+                "damage": amount,
+                "is_critical": False,
+                "remaining_hp": target.stats.current_hp,
+                "max_hp": target.stats.max_hp,
+                "shield_hp": target.stats.shield_hp,
+                "target_energy": target.stats.current_energy,
+                "target_max_energy": target.stats.max_energy,
+            },
+        )
+
     def apply_attack(
         self,
         attacker: CombatUnit,
         target: CombatUnit,
         state: CombatState,
+        *,
+        damage_mult_pct: int = 100,
+        override_attack_type: AttackType | None = None,
     ) -> DamageResolution | None:
         """Execute an authoritative attack from attacker to target and emit combat events."""
         if not attacker.alive or not target.alive:
             return None
 
+        atk_type = override_attack_type or attacker.stats.attack_type
         attacker.attack_count += 1
+        if attacker.stats.max_energy > 0 and damage_mult_pct == 100:
+            attacker.stats.current_energy = min(
+                attacker.stats.max_energy, attacker.stats.current_energy + 1
+            )
         state.emit(
             "AttackStarted",
             player_side=attacker.owner_side,
@@ -90,7 +148,9 @@ class DamageSystem:
             payload={
                 "attacker_id": attacker.unit_id,
                 "target_id": target.unit_id,
-                "attack_type": attacker.stats.attack_type.value,
+                "attack_type": atk_type.value,
+                "attacker_energy": attacker.stats.current_energy,
+                "attacker_max_energy": attacker.stats.max_energy,
             },
         )
 
@@ -100,6 +160,8 @@ class DamageSystem:
             battle_seed=state.config.battle_seed,
             tick=state.current_tick,
             attack_seq=attacker.attack_count,
+            damage_mult_pct=damage_mult_pct,
+            override_attack_type=override_attack_type,
         )
 
         if is_critical:
@@ -115,7 +177,11 @@ class DamageSystem:
                 },
             )
 
-        target.stats.current_hp = max(0, target.stats.current_hp - final_damage)
+        self._consume_shield_and_hp(target, final_damage)
+        if target.stats.max_energy > 0 and target.stats.current_hp > 0:
+            target.stats.current_energy = min(
+                target.stats.max_energy, target.stats.current_energy + 1
+            )
         state.emit(
             "DamageApplied",
             player_side=attacker.owner_side,
@@ -124,18 +190,21 @@ class DamageSystem:
             payload={
                 "attacker_id": attacker.unit_id,
                 "target_id": target.unit_id,
-                "attack_type": attacker.stats.attack_type.value,
+                "attack_type": atk_type.value,
                 "raw_damage": raw_damage,
                 "damage": final_damage,
                 "is_critical": is_critical,
                 "remaining_hp": target.stats.current_hp,
                 "max_hp": target.stats.max_hp,
+                "shield_hp": target.stats.shield_hp,
+                "target_energy": target.stats.current_energy,
+                "target_max_energy": target.stats.max_energy,
             },
         )
         return DamageResolution(
             raw_damage=raw_damage,
             final_damage=final_damage,
             is_critical=is_critical,
-            attack_type=attacker.stats.attack_type,
+            attack_type=atk_type,
             target_remaining_hp=target.stats.current_hp,
         )

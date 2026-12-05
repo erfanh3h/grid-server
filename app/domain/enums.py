@@ -43,10 +43,11 @@ class UnitType(str, Enum):
 
 
 class UnitTier(int, Enum):
-    """Unit upgrade tier (maximum Tier 2)."""
+    """Unit star rank tier (1..3)."""
 
     TIER_1 = 1
     TIER_2 = 2
+    TIER_3 = 3
 
 
 class UnitSpecialization(str, Enum):

@@ -11,6 +11,7 @@ from pymongo.errors import DuplicateKeyError
 from app.progression.definitions import (
     CURRENCY_PREMIUM,
     CURRENCY_SOFT,
+    DEFAULT_HERO_DECK,
     DEFAULT_LOCALE,
     DEFAULT_XP_CURVE,
     UNLOCK_CATALOG,
@@ -98,6 +99,10 @@ class ProgressionRepository:
                     "losses": 0,
                     "draws": 0,
                     "win_rate": 0.0,
+                    "trophies": 0,
+                    "highest_trophies": 0,
+                    "deck_unit_types": list(DEFAULT_HERO_DECK),
+                    "claimed_trophy_milestones": [],
                     "created_at": ts,
                 },
                 "$set": {"last_active_at": ts},
@@ -183,12 +188,59 @@ class ProgressionRepository:
         updates: dict[str, Any],
     ) -> dict[str, Any] | None:
         updates_with_ts = {**updates, "last_active_at": datetime.now(UTC)}
-        doc = await self._db["player_profiles"].find_one_and_update(
+        updated_p = await self._db["player_profiles"].find_one_and_update(
             {"player_id": player_id},
             {"$set": updates_with_ts},
             return_document=ReturnDocument.AFTER,
         )
-        return _sanitize_doc(doc)
+        return _sanitize_doc(updated_p)
+
+    async def apply_trophy_delta(
+        self,
+        player_id: str,
+        delta: int,
+        now: datetime | None = None,
+    ) -> dict[str, int]:
+        ts = now or datetime.now(UTC)
+        profile = await self.get_profile(player_id) or {}
+        old_trophies = int(profile.get("trophies", 0))
+        old_highest = int(profile.get("highest_trophies", old_trophies))
+        new_trophies = max(0, old_trophies + int(delta))
+        new_highest = max(old_highest, new_trophies)
+        await self._db["player_profiles"].update_one(
+            {"player_id": player_id},
+            {
+                "$set": {
+                    "trophies": new_trophies,
+                    "highest_trophies": new_highest,
+                    "last_active_at": ts,
+                }
+            },
+        )
+        return {
+            "trophies": new_trophies,
+            "highest_trophies": new_highest,
+            "trophies_delta": new_trophies - old_trophies,
+        }
+
+    async def mark_trophy_milestone_claimed(
+        self,
+        player_id: str,
+        milestone_id: str,
+        now: datetime | None = None,
+    ) -> bool:
+        ts = now or datetime.now(UTC)
+        res = await self._db["player_profiles"].update_one(
+            {
+                "player_id": player_id,
+                "claimed_trophy_milestones": {"$ne": milestone_id},
+            },
+            {
+                "$addToSet": {"claimed_trophy_milestones": milestone_id},
+                "$set": {"last_active_at": ts},
+            },
+        )
+        return res.modified_count > 0
 
     async def acquire_idempotency_key(
         self,

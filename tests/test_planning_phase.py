@@ -12,6 +12,7 @@ from app.domain import (
     PlayerSide,
     RoundPhase,
     TacticalCommandType,
+    UnitType,
 )
 from app.services import PlanningPhaseService, PlanningValidationError
 
@@ -27,7 +28,7 @@ def test_hidden_enemy_formation_during_planning_and_reveal_on_lock() -> None:
     planning = PlanningPhaseService()
     session = planning.start_planning(match, "seed-visibility")
 
-    planning.deploy_unit(match, session, "player_a", 0, HexCoordinate(0, -2))
+    planning.deploy_unit(match, session, "player_a", 0, HexCoordinate(-1, -2))
     planning.deploy_unit(match, session, "player_b", 0, HexCoordinate(0, 2))
 
     # During PLANNING, each player sees only their own units
@@ -42,7 +43,7 @@ def test_hidden_enemy_formation_during_planning_and_reveal_on_lock() -> None:
     phase = planning.lock_formation(match, session, "player_a")
     assert phase == RoundPhase.PLANNING
     with pytest.raises(PlanningValidationError) as exc_info:
-        planning.deploy_unit(match, session, "player_a", 0, HexCoordinate(1, -2))
+        planning.deploy_unit(match, session, "player_a", 0, HexCoordinate(-2, -2))
     assert exc_info.value.code == "FORMATION_LOCKED"
 
     # Locking second player transitions to REVEAL and exposes both formations
@@ -76,7 +77,7 @@ def test_planning_timeout_preserves_incomplete_formation_and_handles_forfeits() 
     match = _make_match()
     planning = PlanningPhaseService()
     session = planning.start_planning(match, "seed-timeout-ok")
-    planning.deploy_unit(match, session, "player_a", 0, HexCoordinate(0, -2))
+    planning.deploy_unit(match, session, "player_a", 0, HexCoordinate(-1, -2))
     planning.deploy_unit(match, session, "player_b", 0, HexCoordinate(0, 2))
     planning.deploy_unit(match, session, "player_b", 0, HexCoordinate(-1, 2))
     phase = planning.handle_planning_timeout(match, session)
@@ -99,3 +100,53 @@ def test_planning_timeout_preserves_incomplete_formation_and_handles_forfeits() 
     assert phase_d == RoundPhase.ROUND_END
     assert match_draw.current_round.winner_side is None
     assert match_draw.state.status == MatchStatus.IN_PROGRESS
+
+
+def test_custom_hero_deck_constrains_draft_pool() -> None:
+    """Draft offers sample strictly from a player's configured 5-hero Battle Deck."""
+    deck = (
+        UnitType.RUNNER,
+        UnitType.RANGER,
+        UnitType.ARTILLERY,
+        UnitType.RELAY,
+        UnitType.DISRUPTOR,
+    )
+    match = _make_match()
+    planning = PlanningPhaseService()
+    session = planning.start_planning(
+        match, "seed-custom-deck", player_decks={PlayerSide.A: deck}
+    )
+
+    slot1 = session.active_offers[PlayerSide.A]
+    assert slot1 is not None
+    assert all(opt in deck for opt in slot1.options)
+
+    rerolled = planning.reroll_draft(match, session, "player_a")
+    assert all(opt in deck for opt in rerolled.options)
+
+    _, next_offer = planning.deploy_unit(match, session, "player_a", 0, HexCoordinate(-1, -2))
+    assert next_offer is not None
+    assert all(opt in deck for opt in next_offer.options)
+
+
+def test_hidden_common_zone_placement_and_reveal_collision_resolution() -> None:
+    """Both players can pick the same Common center cell unseen; REVEAL resolves cleanly."""
+    match = _make_match()
+    planning = PlanningPhaseService()
+    session = planning.start_planning(match, "seed-common-collision")
+
+    common_center = HexCoordinate(0, 0)
+    ua, _ = planning.deploy_unit(match, session, "player_a", 0, common_center)
+    # Player B does not see Player A's hidden Common placement and can also pick (0, 0)
+    assert common_center in [
+        HexCoordinate.from_dict(c)
+        for c in planning.get_player_view(match, session, "player_b")["legal_deployment_cells"]
+    ]
+    ub, _ = planning.deploy_unit(match, session, "player_b", 0, common_center)
+
+    planning.lock_formation(match, session, "player_a")
+    phase = planning.lock_formation(match, session, "player_b")
+    assert phase == RoundPhase.REVEAL
+    assert ua.position != ub.position
+    assert match.current_round.board.get_unit_at(ua.position) is ua
+    assert match.current_round.board.get_unit_at(ub.position) is ub

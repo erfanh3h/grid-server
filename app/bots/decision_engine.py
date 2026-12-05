@@ -11,15 +11,19 @@ from app.bots.formation_planner import FormationPlanner
 from app.bots.merge_planner import MergePlanner
 from app.bots.opponent_analyzer import OpponentAnalysis
 from app.bots.shop_evaluator import ShopEvaluator
-from app.domain import Match, PlayerSide, RoundPhase
-from app.services.formation_validator import PlanningSessionState
+from app.domain import Match, PlayerSide, RoundPhase, UnitTier
+from app.services.formation_validator import (
+    MAX_BOARD_UNITS,
+    MAX_DEPLOYMENTS_PER_ROUND,
+    PlanningSessionState,
+)
 
 
 @dataclass(frozen=True)
 class AIActionProposal:
     """Next validated action proposed by DecisionEngine for execution."""
 
-    # MERGE_UNITS, REROLL_DRAFT, DEPLOY_UNIT, REPOSITION_UNIT, SELECT_COMMAND, LOCK_DEPLOYMENT
+    # MERGE_UNITS, REROLL_DRAFT, DEPLOY_UNIT, REPOSITION_UNIT, LOCK_DEPLOYMENT
     action_type: str
     score: float
     reason: str
@@ -72,9 +76,9 @@ class DecisionEngine:
         if debugger is not None:
             debugger.set_strategy(formation.strategy.value, formation.primary_objective.value)
 
-        deployments_remaining = 4 - player_state.deployments_used
+        deployments_remaining = MAX_DEPLOYMENTS_PER_ROUND - player_state.deployments_used
 
-        # 1) Check valuable Tier-1 -> Tier-2 merge opportunity
+        # 1) Check on-board stack-merge opportunity
         merge_plan = self.merge_planner.plan_best_merge(
             owned_units=owned_units,
             deployments_remaining=deployments_remaining,
@@ -94,7 +98,7 @@ class DecisionEngine:
                 },
             )
 
-        # 2) Evaluate active draft offer & economy reroll vs deployment
+        # 2) Evaluate active draft offer: deploy on empty cell or drop-to-stack on matching unit
         active_offer = session.active_offers.get(bot_side)
         if active_offer is not None and deployments_remaining > 0:
             ranked_cards = self.shop.evaluate_offer(
@@ -119,6 +123,45 @@ class DecisionEngine:
                     ]
                 )
 
+            board_full = len(owned_units) >= MAX_BOARD_UNITS
+
+            # Prefer drop-to-stack onto matching unit (prioritizing Tier-2 -> Tier-3 carries)
+            if profile.evaluate_merges or board_full:
+                for card in ranked_cards:
+                    matches = sorted(
+                        (
+                            u
+                            for u in owned_units
+                            if u.unit_type == card.unit_type
+                            and int(u.tier) < int(UnitTier.TIER_3)
+                            and u.position is not None
+                        ),
+                        key=lambda u: (-int(u.tier), u.unit_id),
+                    )
+                    stack_target = matches[0] if matches else None
+                    should_stack = stack_target is not None and (
+                        board_full
+                        or len(owned_units) >= 3
+                        or stack_target.tier == UnitTier.TIER_2
+                    )
+                    if (
+                        should_stack
+                        and stack_target is not None
+                        and stack_target.position is not None
+                    ):
+                        return AIActionProposal(
+                            action_type="DEPLOY_UNIT",
+                            score=card.final_score + 35.0,
+                            reason=(
+                                f"Drop-stack {card.unit_type.value} onto T{int(stack_target.tier)} "
+                                f"at ({stack_target.position.q},{stack_target.position.r})."
+                            ),
+                            payload={
+                                "offer_choice_index": card.choice_index,
+                                "coord": stack_target.position,
+                            },
+                        )
+
             best_card = ranked_cards[0]
             econ = self.economy.evaluate(
                 available_currency=deployments_remaining,
@@ -128,46 +171,52 @@ class DecisionEngine:
                 slot_index=active_offer.slot_index,
                 profile=profile,
             )
-            if econ.should_reroll:
+            if econ.should_reroll or (board_full and player_state.rerolls_remaining > 0):
+                reroll_reason = (
+                    econ.reason
+                    if not board_full
+                    else "Board full; rerolling for stack duplicate."
+                )
                 return AIActionProposal(
                     action_type="REROLL_DRAFT",
                     score=best_card.final_score,
-                    reason=econ.reason,
+                    reason=reroll_reason,
                 )
 
-            placement = self.deployment_planner.choose_deployment_cell(
-                board=round_state.board,
-                side=bot_side,
-                unit_type=best_card.unit_type,
-                owned_units=owned_units,
-                formation=formation,
-                opponent_analysis=opponent_analysis,
-                profile=profile,
-                seed=f"{session.match_seed}|r{round_state.round_number}|p{bot_side.value}",
-                step=step,
-            )
-            if placement is not None:
-                if debugger is not None:
-                    debugger.record_deployment(
-                        best_card.unit_type.value,
-                        placement.coord.q,
-                        placement.coord.r,
-                        placement.score,
+            if not board_full:
+                placement = self.deployment_planner.choose_deployment_cell(
+                    board=round_state.board,
+                    side=bot_side,
+                    unit_type=best_card.unit_type,
+                    owned_units=owned_units,
+                    formation=formation,
+                    opponent_analysis=opponent_analysis,
+                    profile=profile,
+                    seed=f"{session.match_seed}|r{round_state.round_number}|p{bot_side.value}",
+                    step=step,
+                )
+                if placement is not None:
+                    if debugger is not None:
+                        debugger.record_deployment(
+                            best_card.unit_type.value,
+                            placement.coord.q,
+                            placement.coord.r,
+                            placement.score,
+                        )
+                    return AIActionProposal(
+                        action_type="DEPLOY_UNIT",
+                        score=best_card.final_score + placement.score,
+                        reason=(
+                            f"Picked {best_card.unit_type.value} ({best_card.final_score:.1f}) "
+                            f"at ({placement.coord.q},{placement.coord.r}) [{placement.reason}]"
+                        ),
+                        payload={
+                            "offer_choice_index": best_card.choice_index,
+                            "coord": placement.coord,
+                        },
                     )
-                return AIActionProposal(
-                    action_type="DEPLOY_UNIT",
-                    score=best_card.final_score + placement.score,
-                    reason=(
-                        f"Picked {best_card.unit_type.value} ({best_card.final_score:.1f}) "
-                        f"at ({placement.coord.q},{placement.coord.r}) [{placement.reason}]"
-                    ),
-                    payload={
-                        "offer_choice_index": best_card.choice_index,
-                        "coord": placement.coord,
-                    },
-                )
 
-        # 3) Evaluate bounded synergy/aura repositioning after deployments complete
+        # 3) Evaluate bounded synergy/aura repositioning or swapping after deployments complete
         if repositions_used < 2:
             repo = self.deployment_planner.plan_reposition(
                 board=round_state.board,
@@ -185,23 +234,23 @@ class DecisionEngine:
                     reason=f"Repositioning {unit.unit_type.value} for {dest_eval.reason}.",
                     payload={"unit_id": unit.unit_id, "coord": dest_eval.coord},
                 )
-
-        # 4) Align tactical command with selected formation
-        if (
-            player_state.selected_command != formation.command_type
-            or player_state.selected_command_target != formation.command_target
-        ):
-            return AIActionProposal(
-                action_type="SELECT_COMMAND",
-                score=40.0,
-                reason=f"Selected {formation.command_type.value} for {formation.strategy.value}.",
-                payload={
-                    "command_type": formation.command_type,
-                    "target_objective": formation.command_target,
-                },
+            swap = self.deployment_planner.plan_swap(
+                side=bot_side,
+                owned_units=owned_units,
+                formation=formation,
+                opponent_analysis=opponent_analysis,
+                profile=profile,
             )
+            if swap is not None:
+                ua, ub, gain = swap
+                return AIActionProposal(
+                    action_type="SWAP_UNITS",
+                    score=gain,
+                    reason=f"Swapping {ua.unit_type.value} and {ub.unit_type.value} roles.",
+                    payload={"unit_a_id": ua.unit_id, "unit_b_id": ub.unit_id},
+                )
 
-        # 5) Complete preparation and lock formation
+        # 4) Complete preparation and lock formation
         return AIActionProposal(
             action_type="LOCK_DEPLOYMENT",
             score=100.0,

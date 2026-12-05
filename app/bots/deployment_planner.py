@@ -8,7 +8,6 @@ from app.bots.difficulty import DifficultyProfile
 from app.bots.formation_planner import FormationPlan, FormationStrategy
 from app.bots.opponent_analyzer import OpponentAnalysis
 from app.domain import (
-    OBJECTIVE_COORDINATES,
     HexBoard,
     HexCoordinate,
     HexGridUtility,
@@ -16,11 +15,12 @@ from app.domain import (
     Unit,
     UnitTier,
     UnitType,
+    get_unit_definition,
 )
 
-_FRONTLINE_TYPES = frozenset({UnitType.GUARDIAN, UnitType.RUNNER})
+_FRONTLINE_TYPES = frozenset({UnitType.GUARDIAN})
 _BACKLINE_TYPES = frozenset({UnitType.RANGER, UnitType.ARTILLERY})
-_SUPPORT_TYPES = frozenset({UnitType.RELAY, UnitType.DISRUPTOR})
+_SUPPORT_TYPES = frozenset({UnitType.RELAY, UnitType.RUNNER, UnitType.DISRUPTOR})
 
 
 @dataclass(frozen=True)
@@ -36,12 +36,12 @@ class DeploymentPlanner:
     """Evaluates legal deployment hexes respecting roles, range, auras, and merges."""
 
     @staticmethod
-    def _is_front_row(coord: HexCoordinate, side: PlayerSide) -> bool:
-        return coord.r == (-2 if side == PlayerSide.A else 2)
-
-    @staticmethod
-    def _is_back_row(coord: HexCoordinate, side: PlayerSide) -> bool:
-        return coord.r == (-3 if side == PlayerSide.A else 3)
+    def _is_sector_border(coord: HexCoordinate, side: PlayerSide) -> bool:
+        enemy_owner = side.opponent.value
+        return any(
+            HexGridUtility.get_sector_owner(nb) in (enemy_owner, "COMMON")
+            for nb in HexGridUtility.neighbors(coord)
+        )
 
     def score_cell(
         self,
@@ -54,22 +54,39 @@ class DeploymentPlanner:
         opponent_analysis: OpponentAnalysis,
         profile: DifficultyProfile,
     ) -> PlacementScore:
-        """Score a candidate legal hex for placing unit_type."""
-        obj_coord = OBJECTIVE_COORDINATES[formation.primary_objective]
-        dist_to_obj = HexGridUtility.distance(coord, obj_coord)
-        score = 30.0 - dist_to_obj * 3.5
+        """Score a candidate legal hex in a 3x3 sector or the Common center sector."""
+        center_coord = HexCoordinate(0, 0)
+        dist_center = HexGridUtility.distance(coord, center_coord)
+        is_common = HexGridUtility.is_common_zone(coord)
+        is_border = self._is_sector_border(coord, side)
+        is_interior = not is_border and not is_common
+        attack_range = get_unit_definition(unit_type).attack_range
+        enemy_owner = side.opponent.value
+        reachable_enemy_hexes = sum(
+            1
+            for c in HexGridUtility.all_coordinates()
+            if c != coord
+            and HexGridUtility.distance(coord, c) <= attack_range
+            and HexGridUtility.get_sector_owner(c) in (enemy_owner, "COMMON")
+        )
+        score = 32.0 - dist_center * 2.0
 
-        is_front = self._is_front_row(coord, side)
-        is_back = self._is_back_row(coord, side)
+        # Prioritize hexes where this unit's attack_range actually reaches enemy/Common tiles
+        if reachable_enemy_hexes == 0:
+            score -= 28.0
+        elif reachable_enemy_hexes == 1:
+            score += 8.0
+        else:
+            score += min(16.0, reachable_enemy_hexes * 3.0)
 
         if unit_type in _FRONTLINE_TYPES:
-            score += 18.0 if is_front else -8.0
+            score += 18.0 if is_border else (12.0 if is_common else -6.0)
         elif unit_type in _BACKLINE_TYPES:
-            score += 16.0 if is_back else -6.0
-            if formation.strategy == FormationStrategy.RANGED_BACKLINE and is_back:
+            score += 18.0 if is_interior else (-4.0 if is_common else 4.0)
+            if formation.strategy == FormationStrategy.RANGED_BACKLINE and is_interior:
                 score += 6.0
         elif unit_type in _SUPPORT_TYPES:
-            score += 6.0 if is_front else 4.0
+            score += 10.0 if (is_common or is_border) else 6.0
 
         # Adjacency bonuses: Guardian/Relay auras and Tier-1 merge readiness
         adjacent_allies = 0
@@ -83,9 +100,9 @@ class DeploymentPlanner:
                     adjacent_same_tier1 += 1
 
         if unit_type in (UnitType.GUARDIAN, UnitType.RELAY):
-            score += adjacent_allies * 9.0
+            # Guardian shields & Relay Solar Pulse heals scale with adjacent allies
+            score += adjacent_allies * (11.0 if unit_type == UnitType.RELAY else 9.0)
         elif adjacent_allies > 0:
-            # Moderate aura synergy, tempered if opponent has Artillery splash threat
             aura_bonus = 6.0 if opponent_analysis.aoe_threats == 0 else 1.0
             score += aura_bonus
 
@@ -94,13 +111,16 @@ class DeploymentPlanner:
 
         # Penalize excessive clustering when opponent was seen fielding Artillery
         if profile.analyze_opponent and opponent_analysis.aoe_threats > 0 and adjacent_allies >= 2:
-            score -= 10.0
+            score -= 12.0
 
-        # Protect vulnerable backline behind an ally in front row on same/adjacent column
-        if unit_type in _BACKLINE_TYPES and is_back:
+        # Protect vulnerable backline behind a tank/border screen
+        if unit_type in _BACKLINE_TYPES and not is_border:
             has_screen = any(
                 a.position is not None
-                and self._is_front_row(a.position, side)
+                and (
+                    self._is_sector_border(a.position, side)
+                    or HexGridUtility.is_common_zone(a.position)
+                )
                 and HexGridUtility.distance(coord, a.position) == 1
                 for a in owned_units
             )
@@ -110,7 +130,10 @@ class DeploymentPlanner:
         return PlacementScore(
             coord=coord,
             score=score,
-            reason=f"dist_obj={dist_to_obj}, adj={adjacent_allies}, front={is_front}",
+            reason=(
+                f"center_d={dist_center}, adj={adjacent_allies}, "
+                f"border={is_border}, common={is_common}"
+            ),
         )
 
     def choose_deployment_cell(
@@ -212,3 +235,69 @@ class DeploymentPlanner:
         if best_move is None:
             return None
         return best_move[0], best_move[1]
+
+    def plan_swap(
+        self,
+        *,
+        side: PlayerSide,
+        owned_units: list[Unit],
+        formation: FormationPlan,
+        opponent_analysis: OpponentAnalysis,
+        profile: DifficultyProfile,
+    ) -> tuple[Unit, Unit, float] | None:
+        """Swap two placed units when doing so fixes frontline/backline roles on a crowded board."""
+        if not profile.reposition_for_synergy or len(owned_units) < 2:
+            return None
+
+        units = sorted(
+            (u for u in owned_units if u.position is not None),
+            key=lambda u: u.unit_id,
+        )
+        best_swap: tuple[Unit, Unit, float] | None = None
+        for idx, ua in enumerate(units):
+            for ub in units[idx + 1 :]:
+                assert ua.position is not None and ub.position is not None
+                if ua.unit_type == ub.unit_type:
+                    continue
+                others = [u for u in units if u.unit_id not in (ua.unit_id, ub.unit_id)]
+                cur_a = self.score_cell(
+                    coord=ua.position,
+                    unit_type=ua.unit_type,
+                    side=side,
+                    owned_units=others + [ub],
+                    formation=formation,
+                    opponent_analysis=opponent_analysis,
+                    profile=profile,
+                ).score
+                cur_b = self.score_cell(
+                    coord=ub.position,
+                    unit_type=ub.unit_type,
+                    side=side,
+                    owned_units=others + [ua],
+                    formation=formation,
+                    opponent_analysis=opponent_analysis,
+                    profile=profile,
+                ).score
+                swapped_a = self.score_cell(
+                    coord=ub.position,
+                    unit_type=ua.unit_type,
+                    side=side,
+                    owned_units=others,
+                    formation=formation,
+                    opponent_analysis=opponent_analysis,
+                    profile=profile,
+                ).score
+                swapped_b = self.score_cell(
+                    coord=ua.position,
+                    unit_type=ub.unit_type,
+                    side=side,
+                    owned_units=others,
+                    formation=formation,
+                    opponent_analysis=opponent_analysis,
+                    profile=profile,
+                ).score
+                gain = (swapped_a + swapped_b) - (cur_a + cur_b)
+                if gain >= 16.0 and (best_swap is None or gain > best_swap[2]):
+                    best_swap = (ua, ub, gain)
+
+        return best_swap

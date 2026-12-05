@@ -26,7 +26,7 @@ from app.domain import (
 
 
 def test_centralized_unit_statistics_match_specification() -> None:
-    assert RULESET_VERSION == "1.0.0"
+    assert RULESET_VERSION == "2.0.0"
     assert len(UNIT_DEFINITIONS) == 6
 
     expected = {
@@ -48,7 +48,7 @@ def test_centralized_unit_statistics_match_specification() -> None:
 
 def test_hex_board_generation_and_objectives() -> None:
     board = HexBoard()
-    assert board.cell_count == TOTAL_BOARD_CELLS == 37
+    assert board.cell_count == TOTAL_BOARD_CELLS == 81
     assert len(board.objectives) == 3
 
     for obj_id, coord in OBJECTIVE_COORDINATES.items():
@@ -63,8 +63,8 @@ def test_hex_board_generation_and_objectives() -> None:
 
 def test_board_unit_placement_occupancy_movement_and_removal() -> None:
     board = HexBoard()
-    pos_a1 = HexCoordinate(0, -2)
-    pos_a2 = HexCoordinate(1, -2)
+    pos_a1 = HexCoordinate(-1, -2)
+    pos_a2 = HexCoordinate(-2, -2)
     u1 = Unit.create_tier1("u_a1", "player_a", PlayerSide.A, UnitType.GUARDIAN)
     u2 = Unit.create_tier1("u_a2", "player_a", PlayerSide.A, UnitType.RUNNER)
 
@@ -85,9 +85,9 @@ def test_board_unit_placement_occupancy_movement_and_removal() -> None:
     with pytest.raises(ValueError, match="already placed"):
         board.place_unit(u1, pos_a2)
 
-    # Cannot place outside valid 37 cells
+    # Cannot place outside valid 81 cells
     with pytest.raises(ValueError, match="does not exist"):
-        board.place_unit(u2, HexCoordinate(4, 0))
+        board.place_unit(u2, HexCoordinate(6, 0))
 
     # Move u1 to pos_a2
     board.move_unit("u_a1", pos_a2)

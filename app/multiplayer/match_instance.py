@@ -110,10 +110,11 @@ class MatchInstance:
         self.state_manager.transition_to(MatchLifecycleState.NEXT_ROUND)
         self.state_manager.mark_round_initialized(next_num)
 
+        previous_board = self.match.current_round.board
         for ps in self.match.state.players.values():
             ps.reset_for_round()
         self.match.state.current_round_number = next_num
-        self.match.state.rounds.append(Round.create(next_num).state)
+        self.match.state.rounds.append(Round.create(next_num, previous_board=previous_board).state)
         self.battle_id = None
         self.planning_remaining_ms = self.planning_seconds * 1000
         self.planning_session = self.planning_service.start_planning(

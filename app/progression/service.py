@@ -5,16 +5,23 @@ from typing import Any
 
 from app.progression.definitions import (
     ACHIEVEMENT_CATALOG,
+    CANONICAL_HERO_IDS,
     CURRENCY_PREMIUM,
     CURRENCY_SOFT,
     DAILY_REWARD_SCHEDULE,
+    DECK_SIZE,
+    DEFAULT_HERO_DECK,
     DEFAULT_LOCALE,
     DEFAULT_XP_CURVE,
+    HERO_META_CATALOG,
     MATCH_REWARD_TABLE,
     SUPPORTED_LOCALES,
+    TROPHY_DELTA_TABLE,
+    TROPHY_ROAD_MILESTONES,
     UNLOCK_CATALOG,
     XPCurveConfig,
     calculate_level_progress,
+    compute_arena_key,
 )
 from app.progression.repository import ProgressionError, ProgressionRepository
 
@@ -85,6 +92,10 @@ class ProgressionService:
             raise ProgressionError("PROFILE_NOT_FOUND", "Player profile not found.", 404)
         return {
             **profile,
+            "trophies": int(profile.get("trophies", 0)),
+            "highest_trophies": int(profile.get("highest_trophies", 0)),
+            "arena_key": compute_arena_key(int(profile.get("trophies", 0))),
+            "deck_unit_types": list(profile.get("deck_unit_types", DEFAULT_HERO_DECK)),
             "soft_currency": int(wallet["soft_currency"]) if wallet else 0,
             "premium_currency": int(wallet["premium_currency"]) if wallet else 0,
             "xp_in_current_level": int(prog["xp_in_current_level"]) if prog else 0,
@@ -104,11 +115,167 @@ class ProgressionService:
             "equipped_decoration": profile.get("equipped_decoration", "decoration_none"),
             "account_level": int(profile.get("account_level", 1)),
             "highest_achieved_level": int(profile.get("highest_achieved_level", 1)),
+            "trophies": int(profile.get("trophies", 0)),
+            "highest_trophies": int(profile.get("highest_trophies", 0)),
+            "arena_key": compute_arena_key(int(profile.get("trophies", 0))),
             "total_matches": int(profile.get("total_matches", 0)),
             "wins": int(profile.get("wins", 0)),
             "losses": int(profile.get("losses", 0)),
             "draws": int(profile.get("draws", 0)),
             "win_rate": float(profile.get("win_rate", 0.0)),
+        }
+
+    @staticmethod
+    def validate_hero_deck(deck_unit_types: list[str] | tuple[str, ...]) -> list[str]:
+        if len(deck_unit_types) != DECK_SIZE:
+            raise ProgressionError(
+                "INVALID_HERO_DECK",
+                f"Battle deck must contain exactly {DECK_SIZE} distinct heroes.",
+                400,
+            )
+        cleaned: list[str] = []
+        seen: set[str] = set()
+        for raw in deck_unit_types:
+            ut = str(raw).strip().upper()
+            if ut not in CANONICAL_HERO_IDS or ut in seen:
+                raise ProgressionError(
+                    "INVALID_HERO_DECK",
+                    f"Hero '{raw}' is invalid or duplicated in battle deck.",
+                    400,
+                )
+            seen.add(ut)
+            cleaned.append(ut)
+        return cleaned
+
+    async def get_hero_deck(self, player_id: str) -> dict[str, Any]:
+        repo = self._require_repo()
+        await repo.ensure_player_records(player_id=player_id, display_name="Commander")
+        profile = await repo.get_profile(player_id) or {}
+        deck = list(profile.get("deck_unit_types", DEFAULT_HERO_DECK))
+        if len(deck) != DECK_SIZE:
+            deck = list(DEFAULT_HERO_DECK)
+        return {
+            "player_id": player_id,
+            "deck_size": DECK_SIZE,
+            "deck_unit_types": deck,
+            "roster": list(HERO_META_CATALOG),
+        }
+
+    async def update_hero_deck(
+        self,
+        player_id: str,
+        deck_unit_types: list[str],
+    ) -> dict[str, Any]:
+        repo = self._require_repo()
+        await repo.ensure_player_records(player_id=player_id, display_name="Commander")
+        validated = self.validate_hero_deck(deck_unit_types)
+        await repo.update_profile_fields(player_id, {"deck_unit_types": validated})
+        return await self.get_hero_deck(player_id)
+
+    async def get_trophy_road(self, player_id: str) -> dict[str, Any]:
+        repo = self._require_repo()
+        await repo.ensure_player_records(player_id=player_id, display_name="Commander")
+        profile = await repo.get_profile(player_id) or {}
+        trophies = int(profile.get("trophies", 0))
+        highest = int(profile.get("highest_trophies", trophies))
+        claimed_set = set(profile.get("claimed_trophy_milestones", []))
+        milestones: list[dict[str, Any]] = []
+        for ms in TROPHY_ROAD_MILESTONES:
+            milestones.append(
+                {
+                    **ms.to_dict(),
+                    "unlocked": highest >= ms.required_trophies,
+                    "claimed": ms.milestone_id in claimed_set,
+                }
+            )
+        return {
+            "player_id": player_id,
+            "trophies": trophies,
+            "highest_trophies": highest,
+            "arena_key": compute_arena_key(trophies),
+            "milestones": milestones,
+        }
+
+    async def claim_trophy_milestone(
+        self,
+        player_id: str,
+        milestone_id: str,
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        repo = self._require_repo()
+        await repo.ensure_player_records(player_id=player_id, display_name="Commander")
+        ms = next((m for m in TROPHY_ROAD_MILESTONES if m.milestone_id == milestone_id), None)
+        if ms is None:
+            raise ProgressionError(
+                "TROPHY_MILESTONE_NOT_FOUND",
+                f"Unknown trophy milestone '{milestone_id}'.",
+                404,
+            )
+        profile = await repo.get_profile(player_id) or {}
+        highest = int(profile.get("highest_trophies", profile.get("trophies", 0)))
+        if highest < ms.required_trophies:
+            raise ProgressionError(
+                "TROPHY_REQUIREMENT_NOT_MET",
+                f"Requires {ms.required_trophies} trophies to claim this reward.",
+                403,
+            )
+        claimed_set = set(profile.get("claimed_trophy_milestones", []))
+        if milestone_id in claimed_set:
+            raise ProgressionError(
+                "MILESTONE_ALREADY_CLAIMED",
+                f"Trophy milestone '{milestone_id}' already claimed.",
+                409,
+            )
+        marked = await repo.mark_trophy_milestone_claimed(player_id, milestone_id, now=now)
+        if not marked:
+            raise ProgressionError(
+                "MILESTONE_ALREADY_CLAIMED",
+                f"Trophy milestone '{milestone_id}' already claimed.",
+                409,
+            )
+
+        soft_granted = 0
+        prem_granted = 0
+        if ms.soft_reward > 0:
+            ok_s, _ = await repo.apply_wallet_delta(
+                player_id=player_id,
+                currency_type=CURRENCY_SOFT,
+                amount=ms.soft_reward,
+                direction="CREDIT",
+                source="TROPHY_ROAD",
+                reference_id=milestone_id,
+                idempotency_key=f"trophy_soft:{player_id}:{milestone_id}",
+                now=now,
+            )
+            if ok_s:
+                soft_granted = ms.soft_reward
+        if ms.premium_reward > 0:
+            ok_p, _ = await repo.apply_wallet_delta(
+                player_id=player_id,
+                currency_type=CURRENCY_PREMIUM,
+                amount=ms.premium_reward,
+                direction="CREDIT",
+                source="TROPHY_ROAD",
+                reference_id=milestone_id,
+                idempotency_key=f"trophy_prem:{player_id}:{milestone_id}",
+                now=now,
+            )
+            if ok_p:
+                prem_granted = ms.premium_reward
+        xp_res = await self.award_xp(
+            player_id=player_id,
+            xp_amount=ms.xp_reward,
+            source="TROPHY_ROAD",
+            reference_id=milestone_id,
+            idempotency_key=f"trophy_xp:{player_id}:{milestone_id}",
+            now=now,
+        )
+        return {
+            "milestone_id": milestone_id,
+            "soft_awarded": soft_granted,
+            "premium_awarded": prem_granted,
+            "xp_awarded": xp_res["xp_awarded"],
+            "level": xp_res["level"],
         }
 
     async def update_profile(
@@ -734,6 +901,8 @@ class ProgressionService:
             idempotency_key=f"match_xp:{match_id}:{player_id}",
             now=now,
         )
+        trophy_delta = TROPHY_DELTA_TABLE.get(mode, TROPHY_DELTA_TABLE["CASUAL"]).get(result, 0)
+        trophy_res = await repo.apply_trophy_delta(player_id, trophy_delta, now=now)
         summary = {
             "duplicate": False,
             "xp_awarded": xp_res["xp_awarded"],
@@ -741,6 +910,9 @@ class ProgressionService:
             "premium_awarded": prem_granted + xp_res["level_up_premium"],
             "level": xp_res["level"],
             "levels_gained": xp_res["levels_gained"],
+            "trophies_delta": trophy_res["trophies_delta"],
+            "trophies": trophy_res["trophies"],
+            "highest_trophies": trophy_res["highest_trophies"],
             "statistics": stats,
         }
         await repo.update_match_history_rewards(

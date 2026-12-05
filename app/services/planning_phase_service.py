@@ -3,6 +3,7 @@
 from typing import Any
 
 from app.domain import (
+    WINS_TO_WIN_MATCH,
     HexCoordinate,
     HexGridUtility,
     Match,
@@ -14,11 +15,13 @@ from app.domain import (
     Unit,
     UnitSpecialization,
     UnitTier,
+    UnitType,
     get_unit_definition,
 )
 from app.services.deployment_service import DeploymentService
 from app.services.draft_service import DraftService
 from app.services.formation_validator import (
+    MAX_BOARD_UNITS,
     MAX_DEPLOYMENTS_PER_ROUND,
     DraftOffer,
     FormationValidator,
@@ -40,9 +43,17 @@ class PlanningPhaseService:
         self.deployment_service = deployment_service or DeploymentService(self.draft_service)
         self.merge_service = merge_service or MergeService()
 
-    def start_planning(self, match: Match, match_seed: str) -> PlanningSessionState:
+    def start_planning(
+        self,
+        match: Match,
+        match_seed: str,
+        player_decks: dict[PlayerSide, tuple[UnitType, ...]] | None = None,
+    ) -> PlanningSessionState:
         """Initialize planning state and Slot-1 draft offers for the current round."""
-        session = PlanningSessionState(match_seed=match_seed)
+        session = PlanningSessionState(
+            match_seed=match_seed,
+            player_decks=dict(player_decks or {}),
+        )
         self.draft_service.ensure_initial_offers(match, session)
         return session
 
@@ -87,6 +98,22 @@ class PlanningPhaseService:
             player_id=player_id,
             unit_id=unit_id,
             destination=destination,
+        )
+
+    def swap_units(
+        self,
+        match: Match,
+        session: PlanningSessionState,
+        player_id: str,
+        unit_a_id: str,
+        unit_b_id: str,
+    ) -> tuple[Unit, Unit]:
+        return self.deployment_service.swap_units(
+            match=match,
+            session=session,
+            player_id=player_id,
+            unit_a_id=unit_a_id,
+            unit_b_id=unit_b_id,
         )
 
     def merge_units(
@@ -212,7 +239,7 @@ class PlanningPhaseService:
             round_state.winner_side = winner
             match.state.players[winner].round_wins += 1
             session.round_resolution_reason = "ZERO_UNIT_FORFEIT"
-            if match.state.players[winner].round_wins >= 2:
+            if match.state.players[winner].round_wins >= WINS_TO_WIN_MATCH:
                 match.state.status = MatchStatus.COMPLETED
                 match.state.winner_side = winner
             session.record_event(
@@ -227,29 +254,34 @@ class PlanningPhaseService:
             )
             return round_state.phase
 
+        relocated = round_state.board.resolve_common_collisions(round_state.round_number)
         round_state.phase = RoundPhase.REVEAL
         session.round_resolution_reason = "FORMATIONS_REVEALED"
         session.record_event(
             round_number=round_state.round_number,
             event_type="FORMATION_REVEALED",
             player_side=None,
-            payload={"count_a": count_a, "count_b": count_b, "timed_out": timed_out},
+            payload={
+                "count_a": count_a,
+                "count_b": count_b,
+                "timed_out": timed_out,
+                "relocated": relocated,
+            },
         )
         return round_state.phase
 
     def get_mergeable_pairs(self, match: Match, player_id: str) -> list[tuple[str, str]]:
-        """Return all valid adjacent Tier-1 unit ID pairs owned by player_id."""
+        """Return all valid same-type, same-tier (< Tier 3) unit pairs owned by player_id."""
         player_state = match.get_player_state(player_id)
         units = match.current_round.board.units_for_side(player_state.side)
         pairs: list[tuple[str, str]] = []
         for idx, u1 in enumerate(units):
-            if u1.tier != UnitTier.TIER_1 or u1.position is None:
+            if int(u1.tier) >= int(UnitTier.TIER_3) or u1.position is None:
                 continue
             for u2 in units[idx + 1 :]:
-                if u2.tier != UnitTier.TIER_1 or u2.position is None:
+                if int(u2.tier) >= int(UnitTier.TIER_3) or u2.position is None:
                     continue
-                is_same_type = u1.unit_type == u2.unit_type
-                if is_same_type and HexGridUtility.distance(u1.position, u2.position) == 1:
+                if u1.unit_type == u2.unit_type and u1.tier == u2.tier:
                     pairs.append((u1.unit_id, u2.unit_id))
         return pairs
 
@@ -301,6 +333,10 @@ class PlanningPhaseService:
             "player_id": player_id,
             "deployments_used": player_state.deployments_used,
             "deployments_remaining": MAX_DEPLOYMENTS_PER_ROUND - player_state.deployments_used,
+            "max_deployments_per_round": MAX_DEPLOYMENTS_PER_ROUND,
+            "board_units_count": len(round_state.board.units_for_side(side)),
+            "max_board_units": MAX_BOARD_UNITS,
+            "enable_objectives": False,
             "rerolls_remaining": player_state.rerolls_remaining,
             "locked": player_state.locked,
             "opponent_locked": opponent_state.locked,
@@ -316,6 +352,6 @@ class PlanningPhaseService:
             "legal_deployment_cells": [
                 c.to_dict()
                 for c in HexGridUtility.deployment_zone(side)
-                if not round_state.board.is_occupied(c)
+                if round_state.board.is_legal_deployment_cell(c, side)
             ],
         }

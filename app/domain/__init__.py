@@ -28,12 +28,23 @@ from app.domain.hex_grid import (
     HexDirection,
     HexGridUtility,
 )
-from app.domain.match import Match, MatchState, Player, PlayerState, Round, RoundState
+from app.domain.match import (
+    MAX_ROUNDS,
+    WINS_TO_WIN_MATCH,
+    Match,
+    MatchState,
+    Player,
+    PlayerState,
+    Round,
+    RoundState,
+)
 from app.domain.unit_stats import (
     FP_SCALE,
     RULESET_VERSION,
+    TIER_STAT_MULTIPLIERS,
     UNIT_DEFINITIONS,
     UnitDefinition,
+    compute_tier_stats,
     get_unit_definition,
 )
 from app.domain.units import Unit
@@ -48,6 +59,7 @@ __all__ = [
     "HexCoordinate",
     "HexDirection",
     "HexGridUtility",
+    "MAX_ROUNDS",
     "Match",
     "MatchMode",
     "MatchState",
@@ -64,6 +76,7 @@ __all__ = [
     "Round",
     "RoundPhase",
     "RoundState",
+    "TIER_STAT_MULTIPLIERS",
     "TOTAL_BOARD_CELLS",
     "TacticalCommandType",
     "UNIT_DEFINITIONS",
@@ -72,5 +85,7 @@ __all__ = [
     "UnitSpecialization",
     "UnitTier",
     "UnitType",
+    "WINS_TO_WIN_MATCH",
+    "compute_tier_stats",
     "get_unit_definition",
 ]

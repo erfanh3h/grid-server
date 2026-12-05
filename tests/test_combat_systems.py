@@ -59,8 +59,8 @@ def test_astar_pathfinding_neighbors_blockers_invalid_and_unreachable() -> None:
     assert path == [HexCoordinate(1, 0)]
 
     # Invalid coordinates return empty path
-    assert MovementSystem.find_path(set(), HexCoordinate(0, 0), HexCoordinate(4, 0)) == []
-    assert MovementSystem.find_path(set(), HexCoordinate(4, 0), HexCoordinate(0, 0)) == []
+    assert MovementSystem.find_path(set(), HexCoordinate(0, 0), HexCoordinate(6, 0)) == []
+    assert MovementSystem.find_path(set(), HexCoordinate(6, 0), HexCoordinate(0, 0)) == []
 
     # Occupied destination cannot be entered
     assert (
@@ -114,7 +114,7 @@ def test_targeting_nearest_in_range_out_of_range_dead_and_retarget() -> None:
         round_number=1,
         board=board,
         units=[attacker, near_enemy, mid_enemy, far_enemy],
-        config=CombatConfig(targeting_policy=TargetingPolicy.NEAREST_FIRST),
+        config=CombatConfig(targeting_policy=TargetingPolicy.NEAREST_FIRST, enable_movement=True),
     )
     ts = TargetingSystem()
 
@@ -193,3 +193,41 @@ def test_damage_physical_magical_armor_mr_crit_and_zero_hp() -> None:
     DeathSystem().process_deaths(state)
     assert tank.alive is False
     assert ds.apply_attack(tank, phys_atk, state) is None
+
+
+def test_hero_energy_skills_shield_and_heal() -> None:
+    from app.domain import Unit, UnitType
+
+    board = HexBoard()
+    guard = CombatUnit.from_domain_unit(
+        Unit.create_tier1("a_g", "pa", PlayerSide.A, UnitType.GUARDIAN, HexCoordinate(0, -1))
+    )
+    relay = CombatUnit.from_domain_unit(
+        Unit.create_tier1("a_r", "pa", PlayerSide.A, UnitType.RELAY, HexCoordinate(1, -1))
+    )
+    enemy = CombatUnit.from_domain_unit(
+        Unit.create_tier1("b_g", "pb", PlayerSide.B, UnitType.GUARDIAN, HexCoordinate(0, 0))
+    )
+    assert guard.stats.max_energy == 4
+    relay.stats.current_hp = 60
+
+    # Pre-charge energy to cast on first ready action
+    guard.stats.current_energy = 4
+    relay.stats.current_energy = 4
+
+    sim = CombatSimulator()
+    state = sim.create_state(
+        match_id="m_skills",
+        round_number=1,
+        board=board,
+        units=[guard, relay, enemy],
+        config=CombatConfig(tick_ms=250, max_ticks=6),
+    )
+    sim.step_tick(state)
+
+    event_types = [e.event_type for e in state.events]
+    assert "SkillCast" in event_types
+    assert "UnitHealed" in event_types
+    assert guard.stats.shield_hp > 0
+    assert relay.stats.current_hp > 60
+    assert guard.stats.current_energy < guard.stats.max_energy

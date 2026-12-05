@@ -82,6 +82,38 @@ async def test_match_rewards_history_stats_achievements_and_daily_boundaries() -
         assert alice_stats["total_units_purchased"] == 4
         assert alice_stats["total_merges"] == 2
 
+        # Phase D: Trophy Road updates + claims
+        road = await prog_svc.get_trophy_road("alice_prog")
+        assert road["trophies"] == 30
+        assert road["highest_trophies"] == 30
+        assert road["arena_key"] == "ARENA_SUNSTONE"
+        ms_claim = await prog_svc.claim_trophy_milestone("alice_prog", "tr_sunstone")
+        assert ms_claim["soft_awarded"] == 50
+        try:
+            await prog_svc.claim_trophy_milestone("alice_prog", "tr_sunstone")
+            raise AssertionError("Duplicate trophy milestone claim must fail")
+        except ProgressionError as exc:
+            assert exc.code == "MILESTONE_ALREADY_CLAIMED"
+        try:
+            await prog_svc.claim_trophy_milestone("alice_prog", "tr_citadel")
+            raise AssertionError("Locked trophy milestone claim must fail")
+        except ProgressionError as exc:
+            assert exc.code == "TROPHY_REQUIREMENT_NOT_MET"
+
+        # Phase D: 5-Hero Deck Builder validation & persistence
+        deck_res = await prog_svc.get_hero_deck("alice_prog")
+        assert len(deck_res["deck_unit_types"]) == 5
+        custom_deck = ["RUNNER", "RANGER", "ARTILLERY", "RELAY", "DISRUPTOR"]
+        updated_deck = await prog_svc.update_hero_deck("alice_prog", custom_deck)
+        assert updated_deck["deck_unit_types"] == custom_deck
+        try:
+            await prog_svc.update_hero_deck(
+                "alice_prog", ["GUARDIAN", "GUARDIAN", "RUNNER", "RANGER", "RELAY"]
+            )
+            raise AssertionError("Duplicate hero deck must fail")
+        except ProgressionError as exc:
+            assert exc.code == "INVALID_HERO_DECK"
+
         achs = await prog_svc.get_achievements("alice_prog")
         by_id = {a["achievement_id"]: a for a in achs}
         assert by_id["ach_first_match"]["completed"] is True

@@ -297,3 +297,157 @@ DAILY_REWARD_SCHEDULE: tuple[dict[str, int], ...] = (
     {"day": 6, "soft": 200, "premium": 0, "xp": 60},
     {"day": 7, "soft": 300, "premium": 10, "xp": 100},
 )
+
+DECK_SIZE: int = 5
+CANONICAL_HERO_IDS: tuple[str, ...] = (
+    "GUARDIAN",
+    "RUNNER",
+    "RANGER",
+    "ARTILLERY",
+    "RELAY",
+    "DISRUPTOR",
+)
+DEFAULT_HERO_DECK: tuple[str, ...] = (
+    "GUARDIAN",
+    "RUNNER",
+    "RANGER",
+    "ARTILLERY",
+    "RELAY",
+)
+
+HERO_META_CATALOG: tuple[dict[str, object], ...] = (
+    {
+        "unit_type": "GUARDIAN",
+        "name_key": "UNIT_GUARDIAN",
+        "role_key": "ROLE_TANK_AND_DEFENSIVE_FORMATION_SUPPORT",
+        "skill_id": "AEGIS_BULWARK",
+        "skill_key": "SKILL_AEGIS_BULWARK",
+        "skill_desc_key": "SKILL_AEGIS_BULWARK_DESC",
+    },
+    {
+        "unit_type": "RUNNER",
+        "name_key": "UNIT_RUNNER",
+        "role_key": "ROLE_FAST_OBJECTIVE_CONTROL",
+        "skill_id": "SHADOW_DASH",
+        "skill_key": "SKILL_SHADOW_DASH",
+        "skill_desc_key": "SKILL_SHADOW_DASH_DESC",
+    },
+    {
+        "unit_type": "RANGER",
+        "name_key": "UNIT_RANGER",
+        "role_key": "ROLE_LONG_RANGE_DAMAGE",
+        "skill_id": "TWIN_VOLLEY",
+        "skill_key": "SKILL_TWIN_VOLLEY",
+        "skill_desc_key": "SKILL_TWIN_VOLLEY_DESC",
+    },
+    {
+        "unit_type": "ARTILLERY",
+        "name_key": "UNIT_ARTILLERY",
+        "role_key": "ROLE_AREA_DAMAGE",
+        "skill_id": "SIEGE_BARRAGE",
+        "skill_key": "SKILL_SIEGE_BARRAGE",
+        "skill_desc_key": "SKILL_SIEGE_BARRAGE_DESC",
+    },
+    {
+        "unit_type": "RELAY",
+        "name_key": "UNIT_RELAY",
+        "role_key": "ROLE_FORMATION_SUPPORT",
+        "skill_id": "SOLAR_PULSE",
+        "skill_key": "SKILL_SOLAR_PULSE",
+        "skill_desc_key": "SKILL_SOLAR_PULSE_DESC",
+    },
+    {
+        "unit_type": "DISRUPTOR",
+        "name_key": "UNIT_DISRUPTOR",
+        "role_key": "ROLE_ENEMY_MOVEMENT_DISRUPTION",
+        "skill_id": "STASIS_NOVA",
+        "skill_key": "SKILL_STASIS_NOVA",
+        "skill_desc_key": "SKILL_STASIS_NOVA_DESC",
+    },
+)
+
+TROPHY_DELTA_TABLE: dict[str, dict[str, int]] = {
+    "CASUAL": {"WIN": 30, "DRAW": 5, "LOSS": -12, "ABANDONED": -15},
+    "PRACTICE": {"WIN": 10, "DRAW": 2, "LOSS": 0, "ABANDONED": 0},
+}
+
+
+@dataclass(frozen=True)
+class TrophyMilestone:
+    """Trophy Road arena tier and milestone reward definition."""
+
+    milestone_id: str
+    required_trophies: int
+    arena_key: str
+    soft_reward: int = 0
+    premium_reward: int = 0
+    xp_reward: int = 0
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "milestone_id": self.milestone_id,
+            "required_trophies": self.required_trophies,
+            "arena_key": self.arena_key,
+            "soft_reward": self.soft_reward,
+            "premium_reward": self.premium_reward,
+            "xp_reward": self.xp_reward,
+        }
+
+
+TROPHY_ROAD_MILESTONES: tuple[TrophyMilestone, ...] = (
+    TrophyMilestone(
+        milestone_id="tr_courtyard",
+        required_trophies=0,
+        arena_key="ARENA_COURTYARD",
+        soft_reward=25,
+        xp_reward=15,
+    ),
+    TrophyMilestone(
+        milestone_id="tr_sunstone",
+        required_trophies=30,
+        arena_key="ARENA_SUNSTONE",
+        soft_reward=50,
+        xp_reward=25,
+    ),
+    TrophyMilestone(
+        milestone_id="tr_emerald",
+        required_trophies=80,
+        arena_key="ARENA_EMERALD",
+        soft_reward=75,
+        xp_reward=40,
+    ),
+    TrophyMilestone(
+        milestone_id="tr_citadel",
+        required_trophies=150,
+        arena_key="ARENA_CITADEL",
+        soft_reward=100,
+        premium_reward=5,
+        xp_reward=60,
+    ),
+    TrophyMilestone(
+        milestone_id="tr_colosseum",
+        required_trophies=250,
+        arena_key="ARENA_COLOSSEUM",
+        soft_reward=125,
+        premium_reward=10,
+        xp_reward=80,
+    ),
+    TrophyMilestone(
+        milestone_id="tr_grandmaster",
+        required_trophies=400,
+        arena_key="ARENA_GRANDMASTER",
+        soft_reward=150,
+        premium_reward=15,
+        xp_reward=120,
+    ),
+)
+
+
+def compute_arena_key(trophies: int) -> str:
+    """Return the highest unlocked Trophy Road arena key for a trophy count."""
+    val = max(0, int(trophies))
+    current = TROPHY_ROAD_MILESTONES[0].arena_key
+    for ms in TROPHY_ROAD_MILESTONES:
+        if val >= ms.required_trophies:
+            current = ms.arena_key
+    return current

@@ -17,6 +17,7 @@ class CreateTestMatchRequest(BaseModel):
     auto_opponent: bool = True
     bot_difficulty: str = Field(default="NORMAL", min_length=1, max_length=32)
     auto_timers: bool = True
+    player_deck: list[str] | None = Field(default=None, min_length=5, max_length=5)
 
 
 class MatchActionRequest(BaseModel):

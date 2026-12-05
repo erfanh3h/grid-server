@@ -164,7 +164,12 @@ class MovementSystem:
                 unit.move_progress_fp = min(unit.move_progress_fp, FP_SCALE)
                 continue
 
-            step_gain_fp = (unit.stats.move_speed_fp * state.config.tick_ms) // 1000
+            speed_fp = (
+                (unit.stats.move_speed_fp * 7_500) // FP_SCALE
+                if unit.stats.slow_ticks > 0
+                else unit.stats.move_speed_fp
+            )
+            step_gain_fp = (speed_fp * state.config.tick_ms) // 1000
             # Cap blocked/waiting accumulator so blocked units never hoard infinite movement
             unit.move_progress_fp = min(unit.move_progress_fp + step_gain_fp, FP_SCALE)
             if unit.move_progress_fp < FP_SCALE:

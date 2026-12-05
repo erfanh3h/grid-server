@@ -43,6 +43,14 @@ class EmptyClaimRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class UpdateDeckRequest(BaseModel):
+    """Validated 5-hero battle deck configuration request."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    deck_unit_types: list[str] = Field(min_length=5, max_length=5)
+
+
 def _svc(request: Request) -> ProgressionService:
     return request.app.state.progression_service
 
@@ -252,6 +260,54 @@ async def acquire_unlock(
     svc = _svc(request)
     try:
         res = await svc.acquire_unlock(session.player_id, unlock_id)
+        return JSONResponse(status_code=status.HTTP_200_OK, content=res)
+    except ProgressionError as exc:
+        raise AppError(code=exc.code, message=exc.message, status_code=exc.status_code) from exc
+
+
+@router.get("/deck/me")
+async def get_my_deck(request: Request, session: SessionDep) -> JSONResponse:
+    svc = _svc(request)
+    try:
+        res = await svc.get_hero_deck(session.player_id)
+        return JSONResponse(status_code=status.HTTP_200_OK, content=res)
+    except ProgressionError as exc:
+        raise AppError(code=exc.code, message=exc.message, status_code=exc.status_code) from exc
+
+
+@router.put("/deck/me")
+async def update_my_deck(
+    payload: UpdateDeckRequest,
+    request: Request,
+    session: SessionDep,
+) -> JSONResponse:
+    svc = _svc(request)
+    try:
+        res = await svc.update_hero_deck(session.player_id, payload.deck_unit_types)
+        return JSONResponse(status_code=status.HTTP_200_OK, content=res)
+    except ProgressionError as exc:
+        raise AppError(code=exc.code, message=exc.message, status_code=exc.status_code) from exc
+
+
+@router.get("/trophy-road/me")
+async def get_my_trophy_road(request: Request, session: SessionDep) -> JSONResponse:
+    svc = _svc(request)
+    try:
+        res = await svc.get_trophy_road(session.player_id)
+        return JSONResponse(status_code=status.HTTP_200_OK, content=res)
+    except ProgressionError as exc:
+        raise AppError(code=exc.code, message=exc.message, status_code=exc.status_code) from exc
+
+
+@router.post("/trophy-road/{milestone_id}/claim")
+async def claim_trophy_milestone_route(
+    milestone_id: str,
+    request: Request,
+    session: SessionDep,
+) -> JSONResponse:
+    svc = _svc(request)
+    try:
+        res = await svc.claim_trophy_milestone(session.player_id, milestone_id)
         return JSONResponse(status_code=status.HTTP_200_OK, content=res)
     except ProgressionError as exc:
         raise AppError(code=exc.code, message=exc.message, status_code=exc.status_code) from exc

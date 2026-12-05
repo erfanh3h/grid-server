@@ -14,6 +14,9 @@ from app.domain.enums import (
 )
 from app.domain.unit_stats import RULESET_VERSION
 
+MAX_ROUNDS: int = 5
+WINS_TO_WIN_MATCH: int = 3
+
 
 @dataclass(frozen=True)
 class Player:
@@ -168,10 +171,17 @@ class Round:
     state: RoundState
 
     @classmethod
-    def create(cls, round_number: int) -> "Round":
-        if round_number < 1 or round_number > 3:
-            raise ValueError("round_number must be between 1 and 3.")
-        return cls(state=RoundState(round_number=round_number))
+    def create(cls, round_number: int, previous_board: HexBoard | None = None) -> "Round":
+        if round_number < 1 or round_number > MAX_ROUNDS:
+            raise ValueError(f"round_number must be between 1 and {MAX_ROUNDS}.")
+        next_board = HexBoard()
+        if previous_board is not None:
+            for unit in previous_board.units_for_side(PlayerSide.A) + previous_board.units_for_side(
+                PlayerSide.B
+            ):
+                if unit.position is not None:
+                    next_board.place_unit(unit.clone_full_hp(), unit.position)
+        return cls(state=RoundState(round_number=round_number, board=next_board))
 
 
 @dataclass

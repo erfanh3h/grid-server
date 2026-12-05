@@ -3,8 +3,12 @@
 from dataclasses import dataclass
 from typing import Any
 
-from app.domain import Match, PlayerSide, RoundPhase
-from app.services.formation_validator import PlanningSessionState
+from app.domain import WINS_TO_WIN_MATCH, Match, PlayerSide, RoundPhase
+from app.services.formation_validator import (
+    MAX_BOARD_UNITS,
+    MAX_DEPLOYMENTS_PER_ROUND,
+    PlanningSessionState,
+)
 from app.services.planning_phase_service import PlanningPhaseService
 
 
@@ -21,7 +25,7 @@ class PlayerMatchState:
     opponent_connected: bool
     opponent_ready: bool
     player_health: int
-    currency: int  # Remaining deployment budget (4 - deployments_used)
+    currency: int  # Remaining deployment budget (MAX_DEPLOYMENTS_PER_ROUND - deployments_used)
     current_round: int
     ready: bool
     shop_state: dict[str, Any] | None
@@ -46,8 +50,12 @@ class PlayerMatchState:
             "opponent_ready": self.opponent_ready,
             "player_health": self.player_health,
             "currency": self.currency,
-            "deployments_used": 4 - self.currency,
+            "deployments_used": MAX_DEPLOYMENTS_PER_ROUND - self.currency,
             "deployments_remaining": self.currency,
+            "max_deployments_per_round": MAX_DEPLOYMENTS_PER_ROUND,
+            "board_units_count": len(self.owned_units),
+            "max_board_units": MAX_BOARD_UNITS,
+            "enable_objectives": False,
             "current_round": self.current_round,
             "round_number": self.current_round,
             "ready": self.ready,
@@ -78,12 +86,11 @@ def build_player_match_state(
     opp_side = ps.side.opponent
     opp_ps = match.state.players[opp_side]
 
-    # Player health represents remaining match lives in Best-of-3 (starts at 2, drops on opp win)
-    player_health = max(0, 2 - opp_ps.round_wins)
-    opponent_health = max(0, 2 - ps.round_wins)
+    # Player health represents remaining match lives in Best-of-5 (starts at 3, drops on opp win)
+    player_health = max(0, WINS_TO_WIN_MATCH - opp_ps.round_wins)
+    opponent_health = max(0, WINS_TO_WIN_MATCH - ps.round_wins)
 
     own_units = [u.to_dict() for u in match.current_round.board.units_for_side(ps.side)]
-    # During PREPARATION/PLANNING, never include opponent private shop or hidden placements
     visible_units = (
         own_units
         if match.current_round.phase == RoundPhase.PLANNING

@@ -80,6 +80,10 @@ class VictorySystem:
             if ctrl_a != ctrl_b:
                 winner = PlayerSide.A if ctrl_a > ctrl_b else PlayerSide.B
                 return self._build_result(state, winner, "OBJECTIVES_CONTROLLED", alive_a, alive_b)
+        else:
+            if alive_a != alive_b:
+                winner = PlayerSide.A if alive_a > alive_b else PlayerSide.B
+                return self._build_result(state, winner, "SURVIVING_UNITS", alive_a, alive_b)
 
         hp_a = self._normalized_hp(state, PlayerSide.A)
         hp_b = self._normalized_hp(state, PlayerSide.B)

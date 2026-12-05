@@ -77,12 +77,12 @@ async def test_two_player_isolation_simultaneous_prep_and_combat_completion() ->
         player_id="alice",
         msg_match_id=mid,
         action_type="DEPLOY_UNIT",
-        payload={"offer_choice_index": 0, "q": 0, "r": -2},
+        payload={"offer_choice_index": 0, "q": -1, "r": -2},
         request_id="a-dep-1",
     )
     snap_b = mgr.build_snapshot_for_player(mid, "bob")
-    assert snap_a["currency"] == 3
-    assert snap_b["currency"] == 4
+    assert snap_a["currency"] == 2
+    assert snap_b["currency"] == 3
     assert len(snap_a["visible_units"]) == 1
     assert len(snap_b["visible_units"]) == 0  # Hidden!
 
@@ -99,14 +99,14 @@ async def test_two_player_isolation_simultaneous_prep_and_combat_completion() ->
         )
     assert own_exc.value.code == "UNIT_NOT_OWNED"
 
-    # Bob cannot deploy in Alice's zone
+    # Bob cannot deploy in Alice's exclusive sector
     with pytest.raises(MatchManagerError) as zone_exc:
         await mgr.process_player_action(
             match_id=mid,
             player_id="bob",
             msg_match_id=mid,
             action_type="DEPLOY_UNIT",
-            payload={"offer_choice_index": 0, "q": 1, "r": -2},
+            payload={"offer_choice_index": 0, "q": -1, "r": -2},
             request_id="b-zone-1",
         )
     assert zone_exc.value.code == "OUTSIDE_DEPLOYMENT_ZONE"
@@ -168,7 +168,7 @@ async def test_preparation_countdown_expiration_forfeits_zero_unit_player() -> N
         player_id="alice",
         msg_match_id=inst.match_id,
         action_type="DEPLOY_UNIT",
-        payload={"offer_choice_index": 0, "q": 0, "r": -2},
+        payload={"offer_choice_index": 0, "q": -1, "r": -2},
         request_id="a-only",
     )
     await mgr.expire_preparation_timer(inst.match_id)

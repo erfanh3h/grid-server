@@ -1,11 +1,15 @@
-"""Centralized, versioned unit statistics for Gridfront (single source of truth)."""
+"""Centralized, versioned unit statistics and star-tier scaling for Gridfront."""
 
 from dataclasses import dataclass
 
-from app.domain.enums import UnitType
+from app.domain.enums import UnitSpecialization, UnitTier, UnitType
 
-RULESET_VERSION: str = "1.0.0"
+RULESET_VERSION: str = "2.0.0"
 FP_SCALE: int = 10_000
+
+
+def _round_half_up(numerator: int, denominator: int) -> int:
+    return (numerator + denominator // 2) // denominator
 
 
 @dataclass(frozen=True)
@@ -32,6 +36,42 @@ class UnitDefinition:
         }
 
 
+# Tier multipliers (percentage scaled by 100 for exact deterministic integer math).
+TIER_STAT_MULTIPLIERS: dict[UnitTier, tuple[int, int, int]] = {
+    # (hp_pct, dmg_pct, interval_pct)
+    UnitTier.TIER_1: (100, 100, 100),
+    UnitTier.TIER_2: (160, 150, 90),
+    UnitTier.TIER_3: (240, 215, 80),
+}
+
+_SPEC_MULTIPLIERS: dict[UnitSpecialization, tuple[int, int, int, int]] = {
+    # (hp_pct, dmg_pct, interval_pct, incoming_damage_mult_fp)
+    UnitSpecialization.OFFENSIVE: (125, 150, 90, FP_SCALE),
+    UnitSpecialization.DEFENSIVE: (170, 115, 100, 8_000),
+}
+
+
+def compute_tier_stats(
+    unit_type: UnitType,
+    tier: UnitTier,
+    specialization: UnitSpecialization = UnitSpecialization.NONE,
+) -> tuple[int, int, int, int]:
+    """Return deterministic (max_hp, damage, attack_interval_ms, incoming_damage_mult_fp)."""
+    base = get_unit_definition(unit_type)
+    if tier == UnitTier.TIER_2 and specialization in _SPEC_MULTIPLIERS:
+        hp_pct, dmg_pct, int_pct, incoming_fp = _SPEC_MULTIPLIERS[specialization]
+    else:
+        hp_pct, dmg_pct, int_pct = TIER_STAT_MULTIPLIERS[tier]
+        incoming_fp = FP_SCALE
+
+    return (
+        _round_half_up(base.max_hp * hp_pct, 100),
+        _round_half_up(base.damage * dmg_pct, 100),
+        _round_half_up(base.attack_interval_ms * int_pct, 100),
+        incoming_fp,
+    )
+
+
 UNIT_DEFINITIONS: dict[UnitType, UnitDefinition] = {
     UnitType.GUARDIAN: UnitDefinition(
         unit_type=UnitType.GUARDIAN,
@@ -44,7 +84,7 @@ UNIT_DEFINITIONS: dict[UnitType, UnitDefinition] = {
     ),
     UnitType.RUNNER: UnitDefinition(
         unit_type=UnitType.RUNNER,
-        role="Fast objective control",
+        role="Fast flanker",
         max_hp=80,
         damage=11,
         attack_range=1,
